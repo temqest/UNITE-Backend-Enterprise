@@ -132,6 +132,7 @@ UNITE-Backend-Enterprise/
 | Route | Page file | Purpose |
 |-------|-----------|---------|
 | `/` | `app/page.tsx` | Landing |
+| `/about` | `app/about/page.tsx` | About Us (platform, company story, team) |
 | `/login`, `/auth/login` | `app/auth/login/page.tsx` | Staff/org login |
 | `/signup`, `/auth/signup` | `app/auth/signup/page.tsx` | Signup |
 | `/auth/verify-otp` | `app/auth/verify-otp/page.tsx` | OTP verification |
