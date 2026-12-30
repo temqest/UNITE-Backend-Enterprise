@@ -67,7 +67,16 @@ function resolveConfig() {
         nodeEnv,
     };
 }
-const runtimeConfig = resolveConfig();
+function tryResolveConfig() {
+    try {
+        return resolveConfig();
+    }
+    catch (err) {
+        console.warn('[supabase] Supabase credentials not configured; Supabase client disabled until SUPABASE_URL/keys are set.');
+        return null;
+    }
+}
+const runtimeConfig = tryResolveConfig();
 const browserClientOptions = {
     auth: {
         persistSession: true,
@@ -82,11 +91,29 @@ const serverClientOptions = {
         detectSessionInUrl: false,
     },
 };
-exports.supabase = (0, supabase_js_1.createClient)(runtimeConfig.url, runtimeConfig.anonKey, browserClientOptions);
-exports.supabaseServer = (0, supabase_js_1.createClient)(runtimeConfig.url, runtimeConfig.serviceRoleKey, serverClientOptions);
+function createDisabledSupabaseProxy() {
+    return new Proxy({}, {
+        get(_target, prop) {
+            if (prop === 'then')
+                return undefined;
+            return () => {
+                throw new Error('[supabase] Supabase is not configured in this environment. Set SUPABASE_URL and keys, or use DB_PROVIDER=aws_postgres.');
+            };
+        },
+    });
+}
+exports.supabase = runtimeConfig
+    ? (0, supabase_js_1.createClient)(runtimeConfig.url, runtimeConfig.anonKey, browserClientOptions)
+    : createDisabledSupabaseProxy();
+exports.supabaseServer = runtimeConfig
+    ? (0, supabase_js_1.createClient)(runtimeConfig.url, runtimeConfig.serviceRoleKey, serverClientOptions)
+    : createDisabledSupabaseProxy();
 exports.supabaseAdmin = exports.supabaseServer;
 exports.supabaseService = exports.supabaseServer;
 function createServerClient(serviceRoleKey) {
+    if (!runtimeConfig) {
+        throw new Error('[supabase] Supabase is not configured in this environment.');
+    }
     const key = serviceRoleKey?.trim() || runtimeConfig.serviceRoleKey;
     if (!key) {
         throw new Error('[supabase] Cannot create server client without service role key.');
@@ -94,5 +121,8 @@ function createServerClient(serviceRoleKey) {
     return (0, supabase_js_1.createClient)(runtimeConfig.url, key, serverClientOptions);
 }
 function getSupabaseConfig() {
+    if (!runtimeConfig) {
+        throw new Error('[supabase] Supabase is not configured in this environment.');
+    }
     return Object.freeze({ ...runtimeConfig });
 }

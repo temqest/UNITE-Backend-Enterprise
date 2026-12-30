@@ -19,9 +19,20 @@ function readRequiredEnv(primaryName, ...fallbackNames) {
     }
     throw new Error(`[auth] Missing required environment variable: ${names.join(' or ')}`);
 }
-const supabaseUrl = readRequiredEnv('SUPABASE_URL');
-const supabaseServiceKey = readRequiredEnv('SUPABASE_SERVICE_ROLE_KEY', 'SUPABSE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY');
-const supabase = (0, supabase_js_1.createClient)(supabaseUrl, supabaseServiceKey);
+function readOptionalEnv(primaryName, ...fallbackNames) {
+    const names = [primaryName, ...fallbackNames];
+    for (const name of names) {
+        const value = process.env[name]?.trim();
+        if (value)
+            return value;
+    }
+    return undefined;
+}
+const supabaseUrl = readOptionalEnv('SUPABASE_URL');
+const supabaseServiceKey = readOptionalEnv('SUPABASE_SERVICE_ROLE_KEY', 'SUPABSE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY');
+const supabase = supabaseUrl && supabaseServiceKey
+    ? (0, supabase_js_1.createClient)(supabaseUrl, supabaseServiceKey)
+    : null;
 const VERIFICATION_CODE_EXPIRY_MINUTES = 10;
 const VERIFICATION_CODE_MAX_LENGTH = 6;
 /**

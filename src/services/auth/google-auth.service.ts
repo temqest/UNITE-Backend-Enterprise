@@ -73,23 +73,40 @@ function readRequiredEnv(primaryName: string, ...fallbackNames: string[]): strin
   throw new Error(`[auth] Missing required environment variable: ${names.join(' or ')}`);
 }
 
-const supabaseUrl = readRequiredEnv('SUPABASE_URL');
-const supabaseAnonKey = readRequiredEnv('SUPABASE_ANON_KEY', 'SUPABASE_PUBLISHABLE_KEY');
-const supabaseServiceRoleKey = readRequiredEnv(
+function readOptionalEnv(primaryName: string, ...fallbackNames: string[]): string | undefined {
+  const names = [primaryName, ...fallbackNames];
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+const supabaseUrl = readOptionalEnv('SUPABASE_URL');
+const supabaseAnonKey = readOptionalEnv('SUPABASE_ANON_KEY', 'SUPABASE_PUBLISHABLE_KEY');
+const supabaseServiceRoleKey = readOptionalEnv(
   'SUPABASE_SERVICE_ROLE_KEY',
   'SUPABSE_SERVICE_ROLE_KEY',
   'SUPABASE_SECRET_KEY'
 );
 
-const supabaseService = createClient(supabaseUrl, supabaseServiceRoleKey, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-  },
-});
+const supabaseService =
+  supabaseUrl && supabaseServiceRoleKey
+    ? createClient(supabaseUrl, supabaseServiceRoleKey, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      })
+    : (null as unknown as ReturnType<typeof createClient>);
 
 function createTokenScopedClient(accessToken: string) {
+  if (!supabaseUrl || !supabaseAnonKey) {
+    throw new Error('[auth] Supabase credentials are required for Google OAuth exchange.');
+  }
   return createClient(supabaseUrl, supabaseAnonKey, {
     global: {
       headers: {
