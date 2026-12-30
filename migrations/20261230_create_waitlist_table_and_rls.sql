@@ -1,5 +1,6 @@
 -- migrations/20261230_create_waitlist_table_and_rls.sql
--- Formalizes public.waitlist with strict RLS (service_role only) and optional source tracking.
+-- Portable PostgreSQL migration (compatible with both AWS RDS PostgreSQL and Supabase).
+-- Formalizes public.waitlist with optional source tracking and strict RLS on Supabase.
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
@@ -24,24 +25,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS waitlist_email_lower_unique_idx
 CREATE INDEX IF NOT EXISTS waitlist_created_at_idx
     ON public.waitlist (created_at DESC);
 
--- Security: Enable RLS and deny all direct access from anon/authenticated roles.
--- Only the backend using service_role may read or write waitlist records.
+-- Security: Enable RLS. Apply Supabase role policies only when Supabase roles exist
+-- so this migration also runs cleanly on standalone AWS RDS PostgreSQL.
 ALTER TABLE public.waitlist ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.waitlist FROM anon, authenticated;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON TABLE public.waitlist FROM anon;
+        DROP POLICY IF EXISTS waitlist_deny_all_anon ON public.waitlist;
+        CREATE POLICY waitlist_deny_all_anon
+            ON public.waitlist
+            FOR ALL
+            TO anon
+            USING (false)
+            WITH CHECK (false);
+    END IF;
 
-DROP POLICY IF EXISTS waitlist_deny_all_anon ON public.waitlist;
-CREATE POLICY waitlist_deny_all_anon
-    ON public.waitlist
-    FOR ALL
-    TO anon
-    USING (false)
-    WITH CHECK (false);
-
-DROP POLICY IF EXISTS waitlist_deny_all_authenticated ON public.waitlist;
-CREATE POLICY waitlist_deny_all_authenticated
-    ON public.waitlist
-    FOR ALL
-    TO authenticated
-    USING (false)
-    WITH CHECK (false);
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON TABLE public.waitlist FROM authenticated;
+        DROP POLICY IF EXISTS waitlist_deny_all_authenticated ON public.waitlist;
+        CREATE POLICY waitlist_deny_all_authenticated
+            ON public.waitlist
+            FOR ALL
+            TO authenticated
+            USING (false)
+            WITH CHECK (false);
+    END IF;
+END
+$$;

@@ -1,5 +1,7 @@
-import { SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { CreateWaitlistRecordInput, WaitlistRecord } from '../../models/waitlist/types';
+import { SupabaseWaitlistRepository } from '../../repositories/supabase/waitlist.supabase.repository';
+import type { WaitlistRepository } from '../../repositories/types';
 
 export interface WaitlistAddResult {
   data?: {
@@ -11,6 +13,10 @@ export interface WaitlistAddResult {
     code: string;
     message: string;
   };
+}
+
+function isWaitlistRepository(candidate: unknown): candidate is WaitlistRepository {
+  return Boolean(candidate && typeof (candidate as WaitlistRepository).insert === 'function');
 }
 
 async function sendWaitlistConfirmationEmailBestEffort(email: string): Promise<void> {
@@ -49,31 +55,33 @@ async function sendWaitlistConfirmationEmailBestEffort(email: string): Promise<v
 }
 
 export class WaitlistService {
-  constructor(private readonly supabase: SupabaseClient) {}
+  private readonly repository: WaitlistRepository;
+
+  constructor(repositoryOrSupabase: WaitlistRepository | SupabaseClient) {
+    this.repository = isWaitlistRepository(repositoryOrSupabase)
+      ? repositoryOrSupabase
+      : new SupabaseWaitlistRepository(repositoryOrSupabase);
+  }
 
   async addToWaitlist(input: CreateWaitlistRecordInput): Promise<WaitlistAddResult> {
     try {
       const normalizedEmail = input.email.toLowerCase().trim();
       const source = (input.source ?? 'web_waitlist').trim().slice(0, 64) || 'web_waitlist';
 
-      const { data, error } = await this.supabase
-        .from('waitlist')
-        .insert([{ email: normalizedEmail, source }])
-        .select('id, created_at')
-        .single();
+      const result = await this.repository.insert({ email: normalizedEmail, source });
 
-      if (error) {
-        if (error.code === '23505') {
-          // Idempotent success prevents email enumeration on public waitlist forms.
-          return {
-            data: {
-              status: 'registered',
-              alreadyRegistered: true,
-            },
-          };
-        }
+      if (result.status === 'duplicate') {
+        // Idempotent success prevents email enumeration on public waitlist forms.
+        return {
+          data: {
+            status: 'registered',
+            alreadyRegistered: true,
+          },
+        };
+      }
 
-        console.error('[waitlist] Database error inserting waitlist record:', error);
+      if (result.status === 'error') {
+        console.error('[waitlist] Database error inserting waitlist record:', result.details);
         return {
           error: {
             code: 'DATABASE_ERROR',
@@ -89,7 +97,7 @@ export class WaitlistService {
         data: {
           status: 'registered',
           alreadyRegistered: false,
-          record: data ? { id: String(data.id), created_at: data.created_at } : undefined,
+          record: result.record,
         },
       };
     } catch (err) {

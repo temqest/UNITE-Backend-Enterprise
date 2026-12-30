@@ -1,5 +1,8 @@
 import type { Request, Response } from 'express';
-import { supabaseServer } from '../../../../lib/supabase/supabase.client';
+import {
+  createAuthIdentityProvider,
+  createFacilityRegistrationRepository,
+} from '../../../../repositories/factory';
 import { FacilityRegistrationService } from '../../../../services/facilities/facility-registration.service';
 import type {
   FacilityRegistrationStatus,
@@ -18,12 +21,21 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
-const facilityService = new FacilityRegistrationService(supabaseServer);
+let facilityServiceInstance: FacilityRegistrationService | null = null;
+function getFacilityService(): FacilityRegistrationService {
+  if (!facilityServiceInstance) {
+    facilityServiceInstance = new FacilityRegistrationService({
+      repository: createFacilityRegistrationRepository(),
+      authProvider: createAuthIdentityProvider(),
+    });
+  }
+  return facilityServiceInstance;
+}
 
 export async function registerFacilityController(req: Request, res: Response): Promise<void> {
   const body = (req.body ?? {}) as RegisterFacilityInput;
 
-  const result = await facilityService.registerFacility({
+  const result = await getFacilityService().registerFacility({
     facilityName: body.facilityName,
     facilityType: body.facilityType,
     representativeName: body.representativeName,
@@ -60,7 +72,7 @@ export async function listFacilityRegistrationsController(
     offset?: number | string;
   };
 
-  const result = await facilityService.listRegistrations({
+  const result = await getFacilityService().listRegistrations({
     status: query.status,
     limit: query.limit !== undefined ? Number(query.limit) : undefined,
     offset: query.offset !== undefined ? Number(query.offset) : undefined,
@@ -98,7 +110,7 @@ export async function reviewFacilityRegistrationController(
   const registrationId = String(req.params?.id ?? '');
   const body = (req.body ?? {}) as ReviewFacilityRegistrationInput;
 
-  const result = await facilityService.reviewRegistration(registrationId, req.user.id, {
+  const result = await getFacilityService().reviewRegistration(registrationId, req.user.id, {
     decision: body.decision,
     rejectionReason: body.rejectionReason,
     organizationCode: body.organizationCode,

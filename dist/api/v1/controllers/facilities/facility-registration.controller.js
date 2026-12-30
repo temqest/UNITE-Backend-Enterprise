@@ -3,12 +3,21 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.registerFacilityController = registerFacilityController;
 exports.listFacilityRegistrationsController = listFacilityRegistrationsController;
 exports.reviewFacilityRegistrationController = reviewFacilityRegistrationController;
-const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const factory_1 = require("../../../../repositories/factory");
 const facility_registration_service_1 = require("../../../../services/facilities/facility-registration.service");
-const facilityService = new facility_registration_service_1.FacilityRegistrationService(supabase_client_1.supabaseServer);
+let facilityServiceInstance = null;
+function getFacilityService() {
+    if (!facilityServiceInstance) {
+        facilityServiceInstance = new facility_registration_service_1.FacilityRegistrationService({
+            repository: (0, factory_1.createFacilityRegistrationRepository)(),
+            authProvider: (0, factory_1.createAuthIdentityProvider)(),
+        });
+    }
+    return facilityServiceInstance;
+}
 async function registerFacilityController(req, res) {
     const body = (req.body ?? {});
-    const result = await facilityService.registerFacility({
+    const result = await getFacilityService().registerFacility({
         facilityName: body.facilityName,
         facilityType: body.facilityType,
         representativeName: body.representativeName,
@@ -34,7 +43,7 @@ async function registerFacilityController(req, res) {
 }
 async function listFacilityRegistrationsController(req, res) {
     const query = (req.query ?? {});
-    const result = await facilityService.listRegistrations({
+    const result = await getFacilityService().listRegistrations({
         status: query.status,
         limit: query.limit !== undefined ? Number(query.limit) : undefined,
         offset: query.offset !== undefined ? Number(query.offset) : undefined,
@@ -64,7 +73,7 @@ async function reviewFacilityRegistrationController(req, res) {
     }
     const registrationId = String(req.params?.id ?? '');
     const body = (req.body ?? {});
-    const result = await facilityService.reviewRegistration(registrationId, req.user.id, {
+    const result = await getFacilityService().reviewRegistration(registrationId, req.user.id, {
         decision: body.decision,
         rejectionReason: body.rejectionReason,
         organizationCode: body.organizationCode,

@@ -22,6 +22,52 @@ const {
   validateApplyDonorEventBody,
 } = require('../src/api/v1/validators/donor/donor.validator.ts');
 const { DonorService } = require('../src/services/users/donor.service.ts');
+const { getDatabaseConfig } = require('../src/config/database.config.ts');
+
+test('Database config supports switching between supabase and aws_postgres via env', () => {
+  const prevDb = process.env.DB_PROVIDER;
+  const prevAuth = process.env.AUTH_PROVIDER;
+  const prevUrl = process.env.DATABASE_URL;
+
+  try {
+    delete process.env.DB_PROVIDER;
+    delete process.env.AUTH_PROVIDER;
+    const defaultCfg = getDatabaseConfig();
+    assert.equal(defaultCfg.provider, 'supabase');
+    assert.equal(defaultCfg.authProvider, 'supabase');
+
+    process.env.DB_PROVIDER = 'aws_postgres';
+    process.env.DATABASE_URL = 'postgresql://user:pass@rds.example.amazonaws.com:5432/unite';
+    const awsCfg = getDatabaseConfig();
+    assert.equal(awsCfg.provider, 'aws_postgres');
+    assert.equal(awsCfg.authProvider, 'aws_cognito');
+    assert.equal(awsCfg.awsPostgres.connectionString, 'postgresql://user:pass@rds.example.amazonaws.com:5432/unite');
+    assert.equal(awsCfg.awsPostgres.ssl, true);
+  } finally {
+    if (prevDb === undefined) delete process.env.DB_PROVIDER;
+    else process.env.DB_PROVIDER = prevDb;
+    if (prevAuth === undefined) delete process.env.AUTH_PROVIDER;
+    else process.env.AUTH_PROVIDER = prevAuth;
+    if (prevUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevUrl;
+  }
+});
+
+test('WaitlistService works with a provider-agnostic WaitlistRepository (AWS-ready)', async () => {
+  const customRepo = {
+    async insert({ email }) {
+      return {
+        status: 'created',
+        record: { id: `aws-${email}`, created_at: '2026-12-30T00:00:00Z' },
+      };
+    },
+  };
+  const svc = new WaitlistService(customRepo);
+  const res = await svc.addToWaitlist({ email: 'AWS@Example.com' });
+  assert.equal(res.error, undefined);
+  assert.equal(res.data.status, 'registered');
+  assert.equal(res.data.record.id, 'aws-aws@example.com');
+});
 
 // --- Waitlist Tests ---
 

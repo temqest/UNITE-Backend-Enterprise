@@ -1,12 +1,13 @@
 -- migrations/20261230_create_facility_registrations.sql
+-- Portable PostgreSQL migration (compatible with both AWS RDS PostgreSQL and Supabase).
 -- Stores pending/verified facility onboarding applications from /facility/register.
--- Passwords are NEVER stored here; credentials are managed by Supabase Auth (auth.users).
+-- Passwords are NEVER stored here; credentials are managed by the configured AuthProvider (Supabase Auth or AWS Cognito).
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 CREATE TABLE IF NOT EXISTS public.facility_registrations (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    auth_user_id UUID UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+    auth_user_id UUID UNIQUE,
     organization_id UUID REFERENCES public.organizations(id) ON DELETE SET NULL,
     facility_name TEXT NOT NULL,
     facility_type TEXT NOT NULL,
@@ -29,6 +30,25 @@ CREATE TABLE IF NOT EXISTS public.facility_registrations (
     CONSTRAINT facility_registrations_status_check CHECK (status IN ('pending_verification', 'approved', 'rejected')),
     CONSTRAINT facility_registrations_metadata_is_object CHECK (jsonb_typeof(metadata) = 'object')
 );
+
+-- Conditionally attach auth.users foreign key when running on Supabase (skipped on AWS RDS).
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = 'auth' AND table_name = 'users'
+    ) AND NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'facility_registrations_auth_user_id_fkey'
+    ) THEN
+        ALTER TABLE public.facility_registrations
+            ADD CONSTRAINT facility_registrations_auth_user_id_fkey
+            FOREIGN KEY (auth_user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+    END IF;
+END
+$$;
 
 -- Prevent duplicate active/pending applications for the same email or license ID.
 CREATE UNIQUE INDEX IF NOT EXISTS facility_registrations_active_email_unique_idx
@@ -58,24 +78,31 @@ BEFORE UPDATE ON public.facility_registrations
 FOR EACH ROW
 EXECUTE FUNCTION public.set_updated_at();
 
--- Security: Enable RLS and deny all direct access from anon/authenticated roles.
--- Only backend service_role may read or mutate facility registrations.
+-- Security: Enable RLS. Apply Supabase role policies only when Supabase roles exist.
 ALTER TABLE public.facility_registrations ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.facility_registrations FROM anon, authenticated;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON TABLE public.facility_registrations FROM anon;
+        DROP POLICY IF EXISTS facility_registrations_deny_all_anon ON public.facility_registrations;
+        CREATE POLICY facility_registrations_deny_all_anon
+            ON public.facility_registrations
+            FOR ALL
+            TO anon
+            USING (false)
+            WITH CHECK (false);
+    END IF;
 
-DROP POLICY IF EXISTS facility_registrations_deny_all_anon ON public.facility_registrations;
-CREATE POLICY facility_registrations_deny_all_anon
-    ON public.facility_registrations
-    FOR ALL
-    TO anon
-    USING (false)
-    WITH CHECK (false);
-
-DROP POLICY IF EXISTS facility_registrations_deny_all_authenticated ON public.facility_registrations;
-CREATE POLICY facility_registrations_deny_all_authenticated
-    ON public.facility_registrations
-    FOR ALL
-    TO authenticated
-    USING (false)
-    WITH CHECK (false);
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON TABLE public.facility_registrations FROM authenticated;
+        DROP POLICY IF EXISTS facility_registrations_deny_all_authenticated ON public.facility_registrations;
+        CREATE POLICY facility_registrations_deny_all_authenticated
+            ON public.facility_registrations
+            FOR ALL
+            TO authenticated
+            USING (false)
+            WITH CHECK (false);
+    END IF;
+END
+$$;

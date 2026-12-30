@@ -2,6 +2,14 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FacilityRegistrationService = void 0;
 const crypto_1 = require("crypto");
+const auth_identity_supabase_provider_1 = require("../../repositories/supabase/auth-identity.supabase.provider");
+const facility_registration_supabase_repository_1 = require("../../repositories/supabase/facility-registration.supabase.repository");
+function isServiceDeps(candidate) {
+    return Boolean(candidate &&
+        typeof candidate === 'object' &&
+        'repository' in candidate &&
+        'authProvider' in candidate);
+}
 function splitRepresentativeName(fullName) {
     const cleaned = fullName.trim().replace(/\s+/g, ' ');
     const parts = cleaned.split(' ');
@@ -42,40 +50,30 @@ async function sendFacilityEmailBestEffort(input) {
     }
 }
 class FacilityRegistrationService {
-    supabase;
-    constructor(supabase) {
-        this.supabase = supabase;
+    repository;
+    authProvider;
+    constructor(depsOrSupabase) {
+        if (isServiceDeps(depsOrSupabase)) {
+            this.repository = depsOrSupabase.repository;
+            this.authProvider = depsOrSupabase.authProvider;
+        }
+        else {
+            this.repository = new facility_registration_supabase_repository_1.SupabaseFacilityRegistrationRepository(depsOrSupabase);
+            this.authProvider = new auth_identity_supabase_provider_1.SupabaseAuthIdentityProvider(depsOrSupabase);
+        }
     }
     async registerFacility(input) {
         const normalizedEmail = input.email.trim().toLowerCase();
         const normalizedLicenseId = input.licenseId.trim().toUpperCase();
         const facilityName = input.facilityName.trim();
         const representativeName = input.representativeName.trim();
-        const registrationsTable = this.supabase.from('facility_registrations');
-        const usersTable = this.supabase.from('users');
         // 1. Check for existing active/pending registration with same email or license ID
-        const [existingByEmail, existingByLicense, existingUser] = await Promise.all([
-            registrationsTable
-                .select('id, status')
-                .ilike('contact_email', normalizedEmail)
-                .in('status', ['pending_verification', 'approved'])
-                .maybeSingle(),
-            registrationsTable
-                .select('id, status')
-                .ilike('license_id', normalizedLicenseId)
-                .in('status', ['pending_verification', 'approved'])
-                .maybeSingle(),
-            usersTable
-                .select('id')
-                .ilike('email', normalizedEmail)
-                .maybeSingle(),
-        ]);
-        if (existingByEmail.error || existingByLicense.error || existingUser.error) {
-            console.error('[facilities] Pre-check query failed:', {
-                emailErr: existingByEmail.error,
-                licenseErr: existingByLicense.error,
-                userErr: existingUser.error,
-            });
+        const dupCheck = await this.repository.checkDuplicates({
+            email: normalizedEmail,
+            licenseId: normalizedLicenseId,
+        });
+        if (dupCheck.error || !dupCheck.data) {
+            console.error('[facilities] Pre-check query failed:', dupCheck.error?.details);
             return {
                 data: null,
                 error: {
@@ -85,7 +83,7 @@ class FacilityRegistrationService {
                 },
             };
         }
-        if (existingByEmail.data || existingUser.data) {
+        if (dupCheck.data.emailExists) {
             return {
                 data: null,
                 error: {
@@ -95,7 +93,7 @@ class FacilityRegistrationService {
                 },
             };
         }
-        if (existingByLicense.data) {
+        if (dupCheck.data.licenseExists) {
             return {
                 data: null,
                 error: {
@@ -105,13 +103,12 @@ class FacilityRegistrationService {
                 },
             };
         }
-        // 2. Create Supabase Auth user (unconfirmed until UNITE team approves)
+        // 2. Create auth identity via configured AuthIdentityProvider (Supabase Auth or AWS Cognito)
         const { firstName, lastName } = splitRepresentativeName(representativeName);
-        const createAuthResult = await this.supabase.auth.admin.createUser({
+        const authResult = await this.authProvider.createPendingUser({
             email: normalizedEmail,
             password: input.password,
-            email_confirm: false,
-            user_metadata: {
+            metadata: {
                 role: 'facility_applicant',
                 first_name: firstName,
                 last_name: lastName,
@@ -120,19 +117,18 @@ class FacilityRegistrationService {
                 license_id: normalizedLicenseId,
             },
         });
-        if (createAuthResult.error || !createAuthResult.data?.user?.id) {
-            const msg = String(createAuthResult.error?.message ?? '').toLowerCase();
-            if (msg.includes('already') || msg.includes('registered') || msg.includes('exists')) {
+        if (!authResult.ok) {
+            if (authResult.code === 'EMAIL_EXISTS') {
                 return {
                     data: null,
                     error: {
                         code: 'EMAIL_ALREADY_REGISTERED',
-                        message: 'An account already exists for this email address.',
+                        message: authResult.message,
                         statusCode: 409,
                     },
                 };
             }
-            console.error('[facilities] Supabase auth createUser failed:', createAuthResult.error);
+            console.error('[facilities] Auth createPendingUser failed:', authResult.details);
             return {
                 data: null,
                 error: {
@@ -142,32 +138,25 @@ class FacilityRegistrationService {
                 },
             };
         }
-        const authUserId = createAuthResult.data.user.id;
+        const authUserId = authResult.authUserId;
         // 3. Persist pending registration row (rollback auth user if insert fails)
-        const { data: created, error: insertError } = await registrationsTable
-            .insert({
-            auth_user_id: authUserId,
-            facility_name: facilityName,
-            facility_type: input.facilityType,
-            representative_name: representativeName,
-            contact_email: normalizedEmail,
-            license_id: normalizedLicenseId,
-            status: 'pending_verification',
-            metadata: {
-                source: 'web_facility_register',
-            },
-        })
-            .select('id, facility_name, facility_type, representative_name, contact_email, license_id, status, created_at')
-            .single();
-        if (insertError || !created) {
-            // Atomic cleanup of orphaned auth user
+        const createResult = await this.repository.createPending({
+            authUserId,
+            facilityName,
+            facilityType: input.facilityType,
+            representativeName,
+            contactEmail: normalizedEmail,
+            licenseId: normalizedLicenseId,
+            metadata: { source: 'web_facility_register' },
+        });
+        if (createResult.status !== 'created') {
             try {
-                await this.supabase.auth.admin.deleteUser(authUserId);
+                await this.authProvider.deleteUser(authUserId);
             }
             catch (cleanupErr) {
                 console.error('[facilities] Failed to rollback auth user:', cleanupErr);
             }
-            if (insertError?.code === '23505') {
+            if (createResult.status === 'duplicate') {
                 return {
                     data: null,
                     error: {
@@ -177,7 +166,7 @@ class FacilityRegistrationService {
                     },
                 };
             }
-            console.error('[facilities] Failed to insert facility registration:', insertError);
+            console.error('[facilities] Failed to insert facility registration:', createResult.details);
             return {
                 data: null,
                 error: {
@@ -203,33 +192,16 @@ class FacilityRegistrationService {
       `,
         });
         return {
-            data: {
-                id: String(created.id),
-                facility_name: String(created.facility_name),
-                facility_type: String(created.facility_type),
-                representative_name: String(created.representative_name),
-                contact_email: String(created.contact_email),
-                license_id: String(created.license_id),
-                status: created.status,
-                created_at: String(created.created_at),
-            },
+            data: createResult.record,
             error: null,
         };
     }
     async listRegistrations(params) {
         const limit = Math.min(Math.max(params.limit ?? 25, 1), 100);
         const offset = Math.max(params.offset ?? 0, 0);
-        const registrationsTable = this.supabase.from('facility_registrations');
-        let query = registrationsTable
-            .select('*', { count: 'exact' })
-            .order('created_at', { ascending: false })
-            .range(offset, offset + limit - 1);
-        if (params.status) {
-            query = query.eq('status', params.status);
-        }
-        const { data, count, error } = await query;
-        if (error) {
-            console.error('[facilities] Failed to list registrations:', error);
+        const res = await this.repository.list({ status: params.status, limit, offset });
+        if (res.error || !res.data) {
+            console.error('[facilities] Failed to list registrations:', res.error?.details);
             return {
                 data: null,
                 error: {
@@ -241,8 +213,8 @@ class FacilityRegistrationService {
         }
         return {
             data: {
-                items: (data ?? []),
-                total: typeof count === 'number' ? count : (data ?? []).length,
+                items: res.data.items,
+                total: res.data.total,
                 limit,
                 offset,
             },
@@ -250,14 +222,8 @@ class FacilityRegistrationService {
         };
     }
     async reviewRegistration(registrationId, reviewerUserId, input) {
-        const registrationsTable = this.supabase.from('facility_registrations');
-        const organizationsTable = this.supabase.from('organizations');
-        const usersTable = this.supabase.from('users');
-        const { data: existing, error: fetchError } = await registrationsTable
-            .select('*')
-            .eq('id', registrationId)
-            .maybeSingle();
-        if (fetchError) {
+        const existingRes = await this.repository.findById(registrationId);
+        if (existingRes.error) {
             return {
                 data: null,
                 error: {
@@ -267,6 +233,7 @@ class FacilityRegistrationService {
                 },
             };
         }
+        const existing = existingRes.data;
         if (!existing) {
             return {
                 data: null,
@@ -289,17 +256,13 @@ class FacilityRegistrationService {
         }
         const nowIso = new Date().toISOString();
         if (input.decision === 'reject') {
-            const { data: updated, error: updateError } = await registrationsTable
-                .update({
-                status: 'rejected',
-                reviewed_by: reviewerUserId,
-                reviewed_at: nowIso,
-                rejection_reason: input.rejectionReason?.trim() ?? null,
-            })
-                .eq('id', registrationId)
-                .select('*')
-                .single();
-            if (updateError || !updated) {
+            const rejectRes = await this.repository.markRejected({
+                id: registrationId,
+                reviewedBy: reviewerUserId,
+                reviewedAt: nowIso,
+                rejectionReason: input.rejectionReason?.trim() ?? null,
+            });
+            if (rejectRes.error || !rejectRes.data) {
                 return {
                     data: null,
                     error: {
@@ -311,7 +274,7 @@ class FacilityRegistrationService {
             }
             if (existing.auth_user_id) {
                 try {
-                    await this.supabase.auth.admin.deleteUser(String(existing.auth_user_id));
+                    await this.authProvider.deleteUser(String(existing.auth_user_id));
                 }
                 catch (err) {
                     console.warn('[facilities] Failed to delete rejected auth user:', err);
@@ -331,43 +294,39 @@ class FacilityRegistrationService {
           </div>
         `,
             });
-            return { data: { registration: updated }, error: null };
+            return { data: { registration: rejectRes.data }, error: null };
         }
         // Approve flow: create organization, confirm auth user, create super_admin user profile
-        const orgCode = input.organizationCode?.trim().toUpperCase() || generateOrganizationCode(String(existing.facility_name));
-        const { data: orgRow, error: orgError } = await organizationsTable
-            .insert({
+        const orgCode = input.organizationCode?.trim().toUpperCase() ||
+            generateOrganizationCode(String(existing.facility_name));
+        const orgRes = await this.repository.createOrganization({
             name: String(existing.facility_name),
             code: orgCode,
-            contact_email: String(existing.contact_email),
-            is_active: true,
+            contactEmail: String(existing.contact_email),
             metadata: {
                 facility_type: existing.facility_type,
                 license_id: existing.license_id,
                 registration_id: existing.id,
             },
-        })
-            .select('*')
-            .single();
-        if (orgError || !orgRow) {
+        });
+        if (orgRes.status !== 'created') {
             return {
                 data: null,
                 error: {
                     code: 'ORGANIZATION_CREATE_FAILED',
-                    message: orgError?.code === '23505'
+                    message: orgRes.status === 'duplicate_code'
                         ? 'Organization code is already in use.'
                         : 'Failed to provision organization for approved facility.',
-                    statusCode: orgError?.code === '23505' ? 409 : 500,
+                    statusCode: orgRes.status === 'duplicate_code' ? 409 : 500,
                 },
             };
         }
+        const orgRow = orgRes.organization;
         const authUserId = existing.auth_user_id ? String(existing.auth_user_id) : null;
         if (authUserId) {
-            const confirmResult = await this.supabase.auth.admin.updateUserById(authUserId, {
-                email_confirm: true,
-            });
-            if (confirmResult.error) {
-                await organizationsTable.delete().eq('id', orgRow.id);
+            const confirmRes = await this.authProvider.confirmUserEmail(authUserId);
+            if (!confirmRes.ok) {
+                await this.repository.deleteOrganization(orgRow.id);
                 return {
                     data: null,
                     error: {
@@ -378,17 +337,15 @@ class FacilityRegistrationService {
                 };
             }
             const { firstName, lastName } = splitRepresentativeName(String(existing.representative_name));
-            const { error: userInsertError } = await usersTable.insert({
-                auth_id: authUserId,
-                org_id: orgRow.id,
+            const profileRes = await this.repository.createSuperAdminProfile({
+                authUserId,
+                orgId: orgRow.id,
                 email: String(existing.contact_email),
-                first_name: firstName,
-                last_name: lastName,
-                role: { type: 'super_admin', permissions: ['*'] },
-                is_active: true,
+                firstName,
+                lastName,
             });
-            if (userInsertError) {
-                await organizationsTable.delete().eq('id', orgRow.id);
+            if (!profileRes.ok) {
+                await this.repository.deleteOrganization(orgRow.id);
                 return {
                     data: null,
                     error: {
@@ -399,17 +356,13 @@ class FacilityRegistrationService {
                 };
             }
         }
-        const { data: updated, error: updateError } = await registrationsTable
-            .update({
-            status: 'approved',
-            organization_id: orgRow.id,
-            reviewed_by: reviewerUserId,
-            reviewed_at: nowIso,
-        })
-            .eq('id', registrationId)
-            .select('*')
-            .single();
-        if (updateError || !updated) {
+        const approveRes = await this.repository.markApproved({
+            id: registrationId,
+            organizationId: orgRow.id,
+            reviewedBy: reviewerUserId,
+            reviewedAt: nowIso,
+        });
+        if (approveRes.error || !approveRes.data) {
             return {
                 data: null,
                 error: {
@@ -435,7 +388,7 @@ class FacilityRegistrationService {
         });
         return {
             data: {
-                registration: updated,
+                registration: approveRes.data,
                 organization: orgRow,
             },
             error: null,

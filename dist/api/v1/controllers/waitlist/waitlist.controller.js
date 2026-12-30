@@ -1,15 +1,21 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.joinWaitlistController = joinWaitlistController;
-const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const factory_1 = require("../../../../repositories/factory");
 const waitlist_service_1 = require("../../../../services/waitlist/waitlist.service");
-const waitlistService = new waitlist_service_1.WaitlistService(supabase_client_1.supabaseServer);
+let waitlistServiceInstance = null;
+function getWaitlistService() {
+    if (!waitlistServiceInstance) {
+        waitlistServiceInstance = new waitlist_service_1.WaitlistService((0, factory_1.createWaitlistRepository)());
+    }
+    return waitlistServiceInstance;
+}
 async function joinWaitlistController(req, res) {
     try {
         const body = (req.body ?? {});
         const email = typeof body.email === 'string' ? body.email : '';
         const source = typeof body.source === 'string' ? body.source : undefined;
-        const result = await waitlistService.addToWaitlist({ email, source });
+        const result = await getWaitlistService().addToWaitlist({ email, source });
         if (result.error || !result.data) {
             res.status(500).json({
                 success: false,

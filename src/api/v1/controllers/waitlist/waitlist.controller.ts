@@ -1,8 +1,14 @@
 import { Request, Response } from 'express';
-import { supabaseServer } from '../../../../lib/supabase/supabase.client';
+import { createWaitlistRepository } from '../../../../repositories/factory';
 import { WaitlistService } from '../../../../services/waitlist/waitlist.service';
 
-const waitlistService = new WaitlistService(supabaseServer);
+let waitlistServiceInstance: WaitlistService | null = null;
+function getWaitlistService(): WaitlistService {
+  if (!waitlistServiceInstance) {
+    waitlistServiceInstance = new WaitlistService(createWaitlistRepository());
+  }
+  return waitlistServiceInstance;
+}
 
 export async function joinWaitlistController(req: Request, res: Response): Promise<void> {
   try {
@@ -10,7 +16,7 @@ export async function joinWaitlistController(req: Request, res: Response): Promi
     const email = typeof body.email === 'string' ? body.email : '';
     const source = typeof body.source === 'string' ? body.source : undefined;
 
-    const result = await waitlistService.addToWaitlist({ email, source });
+    const result = await getWaitlistService().addToWaitlist({ email, source });
 
     if (result.error || !result.data) {
       res.status(500).json({
