@@ -6,6 +6,8 @@ export {
   provincesByRegionParamSchema,
   locationSearchQuerySchema,
   hierarchyQuerySchema,
+  coverageOptionsQuerySchema,
+  boundariesQuerySchema,
 } from './province.validator';
 
 export {

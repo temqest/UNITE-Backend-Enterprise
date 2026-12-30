@@ -15,6 +15,7 @@ import { activityLogsRouter } from './activity-logs';
 import { systemRouter } from './system/system.routes';
 import { waitlistRouter } from './waitlist';
 import { facilitiesRouter } from './facilities';
+import { requisitionsRouter } from './requisitions';
 
 const v1Router = Router();
 
@@ -34,6 +35,7 @@ v1Router.use('/activity-logs', activityLogsRouter);
 v1Router.use('/system', systemRouter);
 v1Router.use('/waitlist', waitlistRouter);
 v1Router.use('/facilities', facilitiesRouter);
+v1Router.use('/requisitions', requisitionsRouter);
 
 export { v1Router };
 export default v1Router;

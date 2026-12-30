@@ -1,7 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.geographicService = exports.GeographicService = void 0;
+const database_config_1 = require("../../config/database.config");
 const supabase_client_1 = require("../../lib/supabase/supabase.client");
+const geographic_pg_repository_1 = require("../../repositories/aws-postgres/geographic.pg.repository");
 function toServiceError(code, message, details) {
     return { code, message, details };
 }
@@ -21,6 +23,10 @@ class GeographicService {
     supabase;
     cacheTtlMs;
     cache = new Map();
+    pgRepo = new geographic_pg_repository_1.PostgresGeographicRepository();
+    isPostgres() {
+        return (0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres';
+    }
     constructor(supabase = supabase_client_1.supabaseServer) {
         this.supabase = supabase;
         const ttlRaw = Number.parseInt(process.env.GEOGRAPHIC_CACHE_TTL_MS ?? '300000', 10);
@@ -70,6 +76,12 @@ class GeographicService {
             if (cached) {
                 return cached;
             }
+            if (this.isPostgres()) {
+                const rows = await this.pgRepo.listProvinces(params);
+                const result = { data: rows, error: null };
+                this.writeCache(cacheKey, result);
+                return result;
+            }
             let query = this.supabase
                 .from('provinces')
                 .select('*')
@@ -109,6 +121,13 @@ class GeographicService {
     }
     async getProvinceById(orgId, id) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.getProvinceById(orgId, id);
+                if (!row) {
+                    return { data: null, error: toServiceError('PROVINCE_NOT_FOUND', 'Province not found.') };
+                }
+                return { data: row, error: null };
+            }
             let query = this.supabase
                 .from('provinces')
                 .select('*')
@@ -138,6 +157,11 @@ class GeographicService {
     }
     async createProvince(input) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.createProvince(input);
+                this.invalidateCache('geo:');
+                return { data: row, error: null };
+            }
             const payload = {
                 org_id: input.org_id ?? null,
                 name: normalizeName(input.name),
@@ -167,6 +191,14 @@ class GeographicService {
     }
     async updateProvince(id, input) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.updateProvince(id, input);
+                if (!row) {
+                    return { data: null, error: toServiceError('PROVINCE_NOT_FOUND', 'Province not found.') };
+                }
+                this.invalidateCache('geo:');
+                return { data: row, error: null };
+            }
             const updateData = {};
             if (input.org_id !== undefined) {
                 updateData.org_id = input.org_id;
@@ -210,6 +242,11 @@ class GeographicService {
     }
     async deleteProvince(id) {
         try {
+            if (this.isPostgres()) {
+                await this.pgRepo.deleteProvince(id);
+                this.invalidateCache('geo:');
+                return { data: { deleted: true }, error: null };
+            }
             const { error } = await this.supabase
                 .from('provinces')
                 .delete()
@@ -239,6 +276,12 @@ class GeographicService {
             const cached = this.readCache(cacheKey);
             if (cached) {
                 return cached;
+            }
+            if (this.isPostgres()) {
+                const rows = await this.pgRepo.listDistricts(params);
+                const result = { data: rows, error: null };
+                this.writeCache(cacheKey, result);
+                return result;
             }
             let query = this.supabase
                 .from('districts')
@@ -278,6 +321,13 @@ class GeographicService {
     }
     async getDistrictById(orgId, id) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.getDistrictById(orgId, id);
+                if (!row) {
+                    return { data: null, error: toServiceError('DISTRICT_NOT_FOUND', 'District not found.') };
+                }
+                return { data: row, error: null };
+            }
             let query = this.supabase
                 .from('districts')
                 .select('*')
@@ -307,6 +357,11 @@ class GeographicService {
     }
     async createDistrict(input) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.createDistrict(input);
+                this.invalidateCache('geo:');
+                return { data: row, error: null };
+            }
             const payload = {
                 org_id: input.org_id ?? null,
                 province_id: input.province_id,
@@ -336,6 +391,14 @@ class GeographicService {
     }
     async updateDistrict(id, input) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.updateDistrict(id, input);
+                if (!row) {
+                    return { data: null, error: toServiceError('DISTRICT_NOT_FOUND', 'District not found.') };
+                }
+                this.invalidateCache('geo:');
+                return { data: row, error: null };
+            }
             const updateData = {};
             if (input.org_id !== undefined) {
                 updateData.org_id = input.org_id;
@@ -379,6 +442,11 @@ class GeographicService {
     }
     async deleteDistrict(id) {
         try {
+            if (this.isPostgres()) {
+                await this.pgRepo.deleteDistrict(id);
+                this.invalidateCache('geo:');
+                return { data: { deleted: true }, error: null };
+            }
             const { error } = await this.supabase
                 .from('districts')
                 .delete()
@@ -408,6 +476,12 @@ class GeographicService {
             const cached = this.readCache(cacheKey);
             if (cached) {
                 return cached;
+            }
+            if (this.isPostgres()) {
+                const rows = await this.pgRepo.listMunicipalities(params);
+                const result = { data: rows, error: null };
+                this.writeCache(cacheKey, result);
+                return result;
             }
             let query = this.supabase
                 .from('municipalities')
@@ -450,6 +524,13 @@ class GeographicService {
     }
     async getMunicipalityById(orgId, id) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.getMunicipalityById(orgId, id);
+                if (!row) {
+                    return { data: null, error: toServiceError('MUNICIPALITY_NOT_FOUND', 'Municipality not found.') };
+                }
+                return { data: row, error: null };
+            }
             let query = this.supabase
                 .from('municipalities')
                 .select('*')
@@ -479,6 +560,11 @@ class GeographicService {
     }
     async createMunicipality(input) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.createMunicipality(input);
+                this.invalidateCache('geo:');
+                return { data: row, error: null };
+            }
             const payload = {
                 org_id: input.org_id ?? null,
                 district_id: input.district_id,
@@ -509,6 +595,14 @@ class GeographicService {
     }
     async updateMunicipality(id, input) {
         try {
+            if (this.isPostgres()) {
+                const row = await this.pgRepo.updateMunicipality(id, input);
+                if (!row) {
+                    return { data: null, error: toServiceError('MUNICIPALITY_NOT_FOUND', 'Municipality not found.') };
+                }
+                this.invalidateCache('geo:');
+                return { data: row, error: null };
+            }
             const updateData = {};
             if (input.org_id !== undefined) {
                 updateData.org_id = input.org_id;
@@ -555,6 +649,11 @@ class GeographicService {
     }
     async deleteMunicipality(id) {
         try {
+            if (this.isPostgres()) {
+                await this.pgRepo.deleteMunicipality(id);
+                this.invalidateCache('geo:');
+                return { data: { deleted: true }, error: null };
+            }
             const { error } = await this.supabase
                 .from('municipalities')
                 .delete()
@@ -745,6 +844,56 @@ class GeographicService {
             return {
                 data: null,
                 error: toServiceError('LOCATION_HIERARCHY_ERROR', 'Unexpected error while fetching location hierarchy.', error),
+            };
+        }
+    }
+    async listCoverageOptions(params) {
+        try {
+            const cacheKey = this.getCacheKey('geo:listCoverageOptions', params);
+            const cached = this.readCache(cacheKey);
+            if (cached) {
+                return cached;
+            }
+            if (!this.isPostgres()) {
+                return {
+                    data: [],
+                    error: null,
+                };
+            }
+            const data = await this.pgRepo.listCoverageOptions(params);
+            const result = { data, error: null };
+            this.writeCache(cacheKey, result);
+            return result;
+        }
+        catch (error) {
+            return {
+                data: null,
+                error: toServiceError('GEOGRAPHIC_OPTIONS_ERROR', 'Unexpected error while listing geographic options.', error),
+            };
+        }
+    }
+    async getBoundariesFeatureCollection(params) {
+        try {
+            const cacheKey = this.getCacheKey('geo:getBoundariesFeatureCollection', params);
+            const cached = this.readCache(cacheKey);
+            if (cached) {
+                return cached;
+            }
+            if (!this.isPostgres()) {
+                return {
+                    data: { type: 'FeatureCollection', features: [] },
+                    error: null,
+                };
+            }
+            const data = await this.pgRepo.getBoundariesFeatureCollection(params);
+            const result = { data, error: null };
+            this.writeCache(cacheKey, result);
+            return result;
+        }
+        catch (error) {
+            return {
+                data: null,
+                error: toServiceError('GEOGRAPHIC_BOUNDARIES_ERROR', 'Unexpected error while fetching geographic boundaries.', error),
             };
         }
     }

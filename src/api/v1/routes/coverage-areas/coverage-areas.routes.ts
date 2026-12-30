@@ -39,6 +39,7 @@ router.get(
 router.get(
   '/:id',
   authorize('coverage.read'),
+  validate(schemaValidator(validators.coverageAreaIdParamSchema), 'params'),
   asyncHandler(controller.getCoverageArea)
 );
 
@@ -52,6 +53,15 @@ router.post(
 router.patch(
   '/:id',
   authorize('coverage.update'),
+  validate(schemaValidator(validators.coverageAreaIdParamSchema), 'params'),
+  validate(schemaValidator(validators.updateCoverageAreaSchema)),
+  asyncHandler(controller.updateCoverageArea)
+);
+
+router.put(
+  '/:id',
+  authorize('coverage.update'),
+  validate(schemaValidator(validators.coverageAreaIdParamSchema), 'params'),
   validate(schemaValidator(validators.updateCoverageAreaSchema)),
   asyncHandler(controller.updateCoverageArea)
 );
@@ -59,12 +69,14 @@ router.patch(
 router.delete(
   '/:id',
   authorize('coverage.delete'),
+  validate(schemaValidator(validators.coverageAreaIdParamSchema), 'params'),
   asyncHandler(controller.deleteCoverageArea)
 );
 
 router.post(
   '/:id/reconcile-events',
   authorize('coverage.update'),
+  validate(schemaValidator(validators.coverageAreaIdParamSchema), 'params'),
   asyncHandler(controller.reconcileEvents)
 );
 

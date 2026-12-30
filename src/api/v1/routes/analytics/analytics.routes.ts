@@ -7,13 +7,13 @@ import { asyncHandler } from '../../../../lib/async-handler';
 const router = Router();
 const analyticsController = new AnalyticsController();
 
-// Use events.read for now as temporary fallback if analytics.read is not configured
+// Enforce granular RBAC permission for analytics/reports
 router.get(
   '/dashboard',
   authMiddleware,
   requireActiveUser,
   requireOrgScope,
-  authorize('events.read'),
+  authorize('reports.read'),
   asyncHandler(analyticsController.getDashboard.bind(analyticsController))
 );
 

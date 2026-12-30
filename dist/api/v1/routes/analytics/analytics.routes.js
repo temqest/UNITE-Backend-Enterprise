@@ -8,6 +8,6 @@ const authorization_middleware_1 = require("../../../../middelware/authorization
 const async_handler_1 = require("../../../../lib/async-handler");
 const router = (0, express_1.Router)();
 const analyticsController = new analytics_controller_1.AnalyticsController();
-// Use events.read for now as temporary fallback if analytics.read is not configured
-router.get('/dashboard', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.read'), (0, async_handler_1.asyncHandler)(analyticsController.getDashboard.bind(analyticsController)));
+// Enforce granular RBAC permission for analytics/reports
+router.get('/dashboard', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('reports.read'), (0, async_handler_1.asyncHandler)(analyticsController.getDashboard.bind(analyticsController)));
 exports.analyticsRoutes = router;

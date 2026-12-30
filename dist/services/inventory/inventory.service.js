@@ -1,10 +1,14 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.InventoryService = void 0;
+exports.InventoryService = exports.UpdateThresholdsSchema = void 0;
+exports.clearInventoryBaselineCache = clearInventoryBaselineCache;
+exports.deriveStatus = deriveStatus;
 const zod_1 = require("zod");
 const types_1 = require("../../models/inventory/types");
-const inventory_types_1 = require("./inventory.types");
+const factory_1 = require("../../repositories/factory");
 const activity_log_service_1 = require("../activity-logs/activity-log.service");
+const inventory_types_1 = require("./inventory.types");
+const DEFAULT_MIN_THRESHOLD = 50;
 const DashboardFilterSchema = zod_1.z.object({
     filter: zod_1.z.enum(['all', 'low_stock', 'expiring_soon']).optional(),
     include_recent_transactions: zod_1.z.number().int().min(1).max(100).optional(),
@@ -15,35 +19,61 @@ const RecordTransactionSchema = zod_1.z.object({
     blood_type: zod_1.z.enum(types_1.BLOOD_TYPES),
     transaction_type: zod_1.z.enum(['add_stock', 'usage', 'wastage', 'adjustment']),
     direction: zod_1.z.enum(['in', 'out']).optional(),
-    quantity: zod_1.z.number().int().min(1),
-    min_threshold: zod_1.z.number().int().min(0).optional(),
-    location: zod_1.z.string().trim().min(1).optional().nullable(),
+    quantity: zod_1.z.number().int().min(1).max(100000),
+    min_threshold: zod_1.z.number().int().min(0).max(100000).optional(),
+    location: zod_1.z.string().trim().min(1).max(160).optional().nullable(),
     expiry_date: zod_1.z.string().date().optional().nullable(),
-    notes: zod_1.z.string().trim().optional().nullable(),
-    reference_type: zod_1.z.string().trim().optional().nullable(),
+    notes: zod_1.z.string().trim().max(1000).optional().nullable(),
+    reference_type: zod_1.z.string().trim().max(80).optional().nullable(),
     reference_id: zod_1.z.string().uuid().optional().nullable(),
 });
 const RecordBatchTransactionSchema = zod_1.z.object({
     org_id: zod_1.z.string().uuid(),
     performed_by_user_id: zod_1.z.string().uuid(),
-    reason: zod_1.z.string().trim().optional(),
-    source: zod_1.z.string().trim().optional(),
-    items: zod_1.z.array(zod_1.z.object({
+    reason: zod_1.z.string().trim().max(500).optional(),
+    source: zod_1.z.string().trim().max(80).optional(),
+    items: zod_1.z
+        .array(zod_1.z.object({
         blood_type: zod_1.z.enum(types_1.BLOOD_TYPES),
         transaction_type: zod_1.z.enum(['add_stock', 'usage', 'wastage', 'adjustment']),
         direction: zod_1.z.enum(['in', 'out']).optional(),
-        quantity: zod_1.z.number().int().min(1),
-        min_threshold: zod_1.z.number().int().min(0).optional(),
-        location: zod_1.z.string().trim().min(1).optional().nullable(),
+        quantity: zod_1.z.number().int().min(1).max(100000),
+        min_threshold: zod_1.z.number().int().min(0).max(100000).optional(),
+        location: zod_1.z.string().trim().min(1).max(160).optional().nullable(),
         expiry_date: zod_1.z.string().date().optional().nullable(),
-        notes: zod_1.z.string().trim().optional().nullable(),
-    })),
+        notes: zod_1.z.string().trim().max(1000).optional().nullable(),
+    }))
+        .min(1)
+        .max(50),
+});
+exports.UpdateThresholdsSchema = zod_1.z.object({
+    org_id: zod_1.z.string().uuid(),
+    updated_by_user_id: zod_1.z.string().uuid(),
+    thresholds: zod_1.z
+        .record(zod_1.z.string(), zod_1.z.number().int().min(0).max(100000))
+        .refine((obj) => {
+        const keys = Object.keys(obj);
+        if (keys.length === 0)
+            return false;
+        return keys.every((key) => types_1.BLOOD_TYPES.includes(key));
+    }, { message: 'Thresholds must contain at least one valid blood type (O+, O-, A+, A-, B+, B-, AB+, AB-).' }),
 });
 const BASELINE_ROWS_TTL_MS = 10 * 60 * 1000;
 const baselineRowsEnsuredAtByOrg = new Map();
+function clearInventoryBaselineCache(orgId) {
+    if (orgId) {
+        baselineRowsEnsuredAtByOrg.delete(orgId);
+    }
+    else {
+        baselineRowsEnsuredAtByOrg.clear();
+    }
+}
 function deriveStatus(currentStock, minThreshold) {
     if (currentStock <= 0) {
         return 'critical';
+    }
+    if (minThreshold <= 0) {
+        return 'safe';
     }
     if (currentStock < minThreshold) {
         return currentStock <= Math.max(1, Math.floor(minThreshold * 0.5)) ? 'critical' : 'low';
@@ -68,37 +98,20 @@ function daysUntil(dateString) {
     return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 }
 class InventoryService {
-    supabase;
-    constructor(supabase) {
-        this.supabase = supabase;
+    repository;
+    constructor(repository) {
+        this.repository = repository ?? (0, factory_1.createInventoryRepository)();
     }
     async ensureBaselineRows(orgId) {
         const lastEnsuredAt = baselineRowsEnsuredAtByOrg.get(orgId);
         if (lastEnsuredAt && Date.now() - lastEnsuredAt < BASELINE_ROWS_TTL_MS) {
             return;
         }
-        const inventoryTable = this.supabase.from('blood_inventory');
-        const { data, error } = await inventoryTable
-            .select('blood_type')
-            .eq('org_id', orgId)
-            .is('location', null)
-            .is('expiry_date', null);
-        if (error) {
-            return;
+        try {
+            await this.repository.ensureBaselineRows(orgId);
         }
-        const existing = new Set((data ?? []).map((row) => String(row.blood_type)));
-        const missingRows = types_1.BLOOD_TYPES
-            .filter((bloodType) => !existing.has(bloodType))
-            .map((bloodType) => ({
-            org_id: orgId,
-            blood_type: bloodType,
-            quantity: 0,
-            min_threshold: 50,
-            location: null,
-            expiry_date: null,
-        }));
-        if (missingRows.length > 0) {
-            await inventoryTable.insert(missingRows);
+        catch {
+            return;
         }
         const now = Date.now();
         if (baselineRowsEnsuredAtByOrg.size > 100) {
@@ -110,16 +123,21 @@ class InventoryService {
         }
         baselineRowsEnsuredAtByOrg.set(orgId, now);
     }
-    toCard(bloodType, rows) {
+    toCard(bloodType, rows, customThreshold) {
         const currentStock = rows.reduce((sum, row) => sum + Math.max(0, row.quantity ?? 0), 0);
-        const minThreshold = rows.reduce((max, row) => Math.max(max, row.min_threshold ?? 0), 0) || 50;
-        const fillRatio = minThreshold > 0 ? Math.min(100, Math.round((currentStock / minThreshold) * 100)) : 100;
-        const status = deriveStatus(currentStock, minThreshold);
+        const systemMin = rows.reduce((max, row) => Math.max(max, row.min_threshold ?? 0), 0) || DEFAULT_MIN_THRESHOLD;
+        const hasCustom = typeof customThreshold === 'number' && Number.isFinite(customThreshold) && customThreshold >= 0;
+        const effectiveMin = hasCustom ? customThreshold : systemMin;
+        const fillRatio = effectiveMin > 0
+            ? Math.min(100, Math.round((currentStock / effectiveMin) * 100))
+            : currentStock > 0
+                ? 100
+                : 0;
+        const status = deriveStatus(currentStock, effectiveMin);
         let lastUpdated = null;
         for (const row of rows) {
-            if (!row.updated_at) {
+            if (!row.updated_at)
                 continue;
-            }
             if (!lastUpdated || row.updated_at > lastUpdated) {
                 lastUpdated = row.updated_at;
             }
@@ -127,7 +145,9 @@ class InventoryService {
         return {
             blood_type: bloodType,
             current_stock: currentStock,
-            min_threshold: minThreshold,
+            min_threshold: effectiveMin,
+            system_min_threshold: systemMin,
+            is_custom_threshold: hasCustom && customThreshold !== systemMin,
             fill_ratio: fillRatio,
             status,
             last_updated: lastUpdated,
@@ -142,41 +162,24 @@ class InventoryService {
             };
         }
         await this.ensureBaselineRows(orgId);
-        const inventoryTable = this.supabase.from('blood_inventory');
-        const transactionsTable = this.supabase.from('blood_inventory_transactions');
-        const [inventoryResult, transactionsResult] = await Promise.all([
-            inventoryTable.select('*').eq('org_id', orgId),
-            transactionsTable
-                .select('*')
-                .eq('org_id', orgId)
-                .order('created_at', { ascending: false })
-                .limit(parsedFilter.data.include_recent_transactions ?? 15),
-        ]);
-        if (inventoryResult.error) {
+        const repoResult = await this.repository.listInventoryAndTransactions(orgId, parsedFilter.data.include_recent_transactions ?? 15);
+        if (repoResult.error || !repoResult.data) {
             return {
                 data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_FETCH_FAILED', 'Failed to load blood inventory.', inventoryResult.error),
+                error: (0, inventory_types_1.toInventoryError)(repoResult.error?.code ?? 'INVENTORY_FETCH_FAILED', repoResult.error?.message ?? 'Failed to load blood inventory.', repoResult.error?.details),
             };
         }
-        if (transactionsResult.error) {
-            return {
-                data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_TRANSACTIONS_FETCH_FAILED', 'Failed to load inventory transactions.', transactionsResult.error),
-            };
-        }
-        const inventoryRows = (inventoryResult.data ?? []);
-        const transactions = (transactionsResult.data ?? []);
+        const { inventoryRows, transactions, thresholds } = repoResult.data;
         const rowsByType = new Map();
         for (const bloodType of types_1.BLOOD_TYPES) {
             rowsByType.set(bloodType, []);
         }
         for (const row of inventoryRows) {
-            if (!rowsByType.has(row.blood_type)) {
+            if (!rowsByType.has(row.blood_type))
                 continue;
-            }
             rowsByType.get(row.blood_type)?.push(row);
         }
-        const cards = types_1.BLOOD_TYPES.map((bloodType) => this.toCard(bloodType, rowsByType.get(bloodType) ?? []));
+        const cards = types_1.BLOOD_TYPES.map((bloodType) => this.toCard(bloodType, rowsByType.get(bloodType) ?? [], typeof thresholds[bloodType] === 'number' ? thresholds[bloodType] : null));
         const now = new Date();
         const soon7 = new Date(now);
         soon7.setDate(soon7.getDate() + 7);
@@ -186,7 +189,10 @@ class InventoryService {
         const soon7Iso = soon7.toISOString().slice(0, 10);
         const soon30Iso = soon30.toISOString().slice(0, 10);
         const expiringSoon = inventoryRows
-            .filter((row) => row.quantity > 0 && !!row.expiry_date && row.expiry_date >= nowIso && row.expiry_date <= soon30Iso)
+            .filter((row) => row.quantity > 0 &&
+            !!row.expiry_date &&
+            row.expiry_date >= nowIso &&
+            row.expiry_date <= soon30Iso)
             .map((row) => ({
             blood_type: row.blood_type,
             quantity: row.quantity,
@@ -204,15 +210,16 @@ class InventoryService {
         const totalBags = cards.reduce((sum, card) => sum + card.current_stock, 0);
         const totalCriticalItems = cards.filter((card) => card.status === 'critical').length;
         const expiringNext7Days = inventoryRows
-            .filter((row) => row.quantity > 0 && !!row.expiry_date && row.expiry_date >= nowIso && row.expiry_date <= soon7Iso)
+            .filter((row) => row.quantity > 0 &&
+            !!row.expiry_date &&
+            row.expiry_date >= nowIso &&
+            row.expiry_date <= soon7Iso)
             .reduce((sum, row) => sum + row.quantity, 0);
         const lastUpdated = inventoryRows.reduce((latest, row) => {
-            if (!row.updated_at) {
+            if (!row.updated_at)
                 return latest;
-            }
-            if (!latest || row.updated_at > latest) {
+            if (!latest || row.updated_at > latest)
                 return row.updated_at;
-            }
             return latest;
         }, null);
         return {
@@ -233,35 +240,15 @@ class InventoryService {
     }
     async getBloodTypeDetail(orgId, bloodType) {
         await this.ensureBaselineRows(orgId);
-        const inventoryTable = this.supabase.from('blood_inventory');
-        const transactionsTable = this.supabase.from('blood_inventory_transactions');
-        const [inventoryResult, historyResult] = await Promise.all([
-            inventoryTable
-                .select('*')
-                .eq('org_id', orgId)
-                .eq('blood_type', bloodType)
-                .order('expiry_date', { ascending: true, nullsFirst: false }),
-            transactionsTable
-                .select('*')
-                .eq('org_id', orgId)
-                .eq('blood_type', bloodType)
-                .order('created_at', { ascending: false })
-                .limit(30),
-        ]);
-        if (inventoryResult.error) {
+        const repoResult = await this.repository.getBloodTypeDetailRows(orgId, bloodType);
+        if (repoResult.error || !repoResult.data) {
             return {
                 data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_DETAIL_FETCH_FAILED', 'Failed to load blood type detail.', inventoryResult.error),
+                error: (0, inventory_types_1.toInventoryError)(repoResult.error?.code ?? 'INVENTORY_DETAIL_FETCH_FAILED', repoResult.error?.message ?? 'Failed to load blood type detail.', repoResult.error?.details),
             };
         }
-        if (historyResult.error) {
-            return {
-                data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_HISTORY_FETCH_FAILED', 'Failed to load blood type history.', historyResult.error),
-            };
-        }
-        const rows = (inventoryResult.data ?? []);
-        const card = this.toCard(bloodType, rows);
+        const { rows, history, customThreshold } = repoResult.data;
+        const card = this.toCard(bloodType, rows, customThreshold);
         const byLocationMap = new Map();
         for (const row of rows) {
             const location = row.location?.trim() || 'Unspecified';
@@ -284,7 +271,7 @@ class InventoryService {
                 summary: card,
                 by_location: byLocation,
                 expiry_distribution: expiryDistribution,
-                history: (historyResult.data ?? []),
+                history,
             },
             error: null,
         };
@@ -298,151 +285,46 @@ class InventoryService {
             };
         }
         const payload = parsed.data;
-        const inventoryTable = this.supabase.from('blood_inventory');
-        const transactionsTable = this.supabase.from('blood_inventory_transactions');
-        const normalizedLocation = normalizeLocation(payload.location);
         const direction = payload.transaction_type === 'add_stock' ? 'in' : (payload.direction ?? 'out');
-        if (direction === 'in') {
-            let batchQuery = inventoryTable
-                .select('*')
-                .eq('org_id', payload.org_id)
-                .eq('blood_type', payload.blood_type);
-            batchQuery = normalizedLocation ? batchQuery.eq('location', normalizedLocation) : batchQuery.is('location', null);
-            batchQuery = payload.expiry_date ? batchQuery.eq('expiry_date', payload.expiry_date) : batchQuery.is('expiry_date', null);
-            const existingBatch = await batchQuery.maybeSingle();
-            if (existingBatch.error && existingBatch.error.code !== 'PGRST116') {
-                return {
-                    data: null,
-                    error: (0, inventory_types_1.toInventoryError)('INVENTORY_BATCH_LOOKUP_FAILED', 'Unable to find inventory batch for add stock.', existingBatch.error),
-                };
-            }
-            if (existingBatch.data) {
-                const updatedQuantity = Math.max(0, Number(existingBatch.data.quantity ?? 0) + payload.quantity);
-                const updatePayload = {
-                    quantity: updatedQuantity,
-                };
-                if (typeof payload.min_threshold === 'number') {
-                    updatePayload.min_threshold = payload.min_threshold;
-                }
-                const { error: updateError } = await inventoryTable
-                    .update(updatePayload)
-                    .eq('id', existingBatch.data.id)
-                    .eq('org_id', payload.org_id);
-                if (updateError) {
-                    return {
-                        data: null,
-                        error: (0, inventory_types_1.toInventoryError)('INVENTORY_BATCH_UPDATE_FAILED', 'Unable to add stock to existing batch.', updateError),
-                    };
-                }
-            }
-            else {
-                const { error: insertError } = await inventoryTable.insert({
-                    org_id: payload.org_id,
-                    blood_type: payload.blood_type,
-                    quantity: payload.quantity,
-                    min_threshold: payload.min_threshold ?? 50,
-                    location: normalizedLocation,
-                    expiry_date: payload.expiry_date ?? null,
-                });
-                if (insertError) {
-                    return {
-                        data: null,
-                        error: (0, inventory_types_1.toInventoryError)('INVENTORY_BATCH_INSERT_FAILED', 'Unable to create inventory batch.', insertError),
-                    };
-                }
-            }
-        }
-        else {
-            let rowsQuery = inventoryTable
-                .select('*')
-                .eq('org_id', payload.org_id)
-                .eq('blood_type', payload.blood_type)
-                .gt('quantity', 0);
-            if (normalizedLocation) {
-                rowsQuery = rowsQuery.eq('location', normalizedLocation);
-            }
-            const { data: candidateRows, error: stockLookupError } = await rowsQuery;
-            if (stockLookupError) {
-                return {
-                    data: null,
-                    error: (0, inventory_types_1.toInventoryError)('INVENTORY_STOCK_LOOKUP_FAILED', 'Unable to fetch current stock for deduction.', stockLookupError),
-                };
-            }
-            const sortedRows = (candidateRows ?? [])
-                .slice()
-                .sort((a, b) => {
-                const aExpiry = a.expiry_date ?? '9999-12-31';
-                const bExpiry = b.expiry_date ?? '9999-12-31';
-                return aExpiry.localeCompare(bExpiry);
-            });
-            const available = sortedRows.reduce((sum, row) => sum + Math.max(0, row.quantity), 0);
-            if (available < payload.quantity) {
-                return {
-                    data: null,
-                    error: (0, inventory_types_1.toInventoryError)('INVENTORY_INSUFFICIENT_STOCK', `Insufficient stock for ${payload.blood_type}. Requested ${payload.quantity}, available ${available}.`),
-                };
-            }
-            let remaining = payload.quantity;
-            for (const row of sortedRows) {
-                if (remaining <= 0) {
-                    break;
-                }
-                const deduct = Math.min(remaining, row.quantity);
-                const nextQuantity = row.quantity - deduct;
-                const { error: updateError } = await inventoryTable
-                    .update({ quantity: nextQuantity })
-                    .eq('id', row.id)
-                    .eq('org_id', payload.org_id);
-                if (updateError) {
-                    return {
-                        data: null,
-                        error: (0, inventory_types_1.toInventoryError)('INVENTORY_STOCK_DEDUCTION_FAILED', 'Unable to deduct inventory stock.', updateError),
-                    };
-                }
-                remaining -= deduct;
-            }
-        }
-        const { data: transactionRow, error: transactionError } = await transactionsTable
-            .insert({
+        const normalized = {
             org_id: payload.org_id,
+            performed_by_user_id: payload.performed_by_user_id,
             blood_type: payload.blood_type,
             transaction_type: payload.transaction_type,
             direction,
             quantity: payload.quantity,
-            location: normalizedLocation,
+            min_threshold: payload.min_threshold,
+            location: normalizeLocation(payload.location),
             expiry_date: payload.expiry_date ?? null,
             notes: payload.notes ?? null,
             reference_type: payload.reference_type ?? null,
             reference_id: payload.reference_id ?? null,
-            performed_by_user_id: payload.performed_by_user_id,
-        })
-            .select('*')
-            .single();
-        if (transactionError || !transactionRow) {
+        };
+        const result = await this.repository.executeTransaction(normalized);
+        if (result.error || !result.data) {
             return {
                 data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_TRANSACTION_WRITE_FAILED', 'Inventory updated but transaction logging failed.', transactionError),
+                error: (0, inventory_types_1.toInventoryError)(result.error?.code ?? 'INVENTORY_TRANSACTION_FAILED', result.error?.message ?? 'Failed to record inventory transaction.', result.error?.details),
             };
         }
-        activity_log_service_1.ActivityLogService.recordActivityLog({
+        void activity_log_service_1.ActivityLogService.recordActivityLog({
             orgId: payload.org_id,
             actorUserId: payload.performed_by_user_id,
             action: 'inventory.transaction_created',
             entityType: 'inventory',
-            entityId: transactionRow.id,
+            entityId: result.data.id,
             entityLabel: `${payload.quantity} units of ${payload.blood_type}`,
-            description: `Recorded inventory transaction: ${payload.transaction_type} of ${payload.quantity} units of ${payload.blood_type}.`,
+            description: `Recorded inventory transaction: ${payload.transaction_type} (${direction}) of ${payload.quantity} units of ${payload.blood_type}.`,
             metadata: {
                 transaction_type: payload.transaction_type,
                 blood_type: payload.blood_type,
                 quantity: payload.quantity,
                 direction,
+                location: normalized.location,
+                expiry_date: normalized.expiry_date,
             },
         });
-        return {
-            data: transactionRow,
-            error: null,
-        };
+        return { data: result.data, error: null };
     }
     async recordBatchTransactions(payload) {
         const parsed = RecordBatchTransactionSchema.safeParse(payload);
@@ -453,46 +335,53 @@ class InventoryService {
             };
         }
         const { items, org_id, performed_by_user_id, reason, source } = parsed.data;
-        const errors = [];
-        let successCount = 0;
-        for (let i = 0; i < items.length; i++) {
-            const item = items[i];
-            const transactionPayload = {
+        const normalizedItems = items.map((item) => {
+            const direction = item.transaction_type === 'add_stock' ? 'in' : (item.direction ?? 'out');
+            return {
                 org_id,
                 performed_by_user_id,
                 blood_type: item.blood_type,
                 transaction_type: item.transaction_type,
-                direction: item.direction,
+                direction,
                 quantity: item.quantity,
                 min_threshold: item.min_threshold,
-                location: item.location,
-                expiry_date: item.expiry_date,
-                notes: item.notes || reason || undefined,
-                reference_type: source || undefined,
+                location: normalizeLocation(item.location),
+                expiry_date: item.expiry_date ?? null,
+                notes: item.notes || reason || null,
+                reference_type: source ?? 'batch_update',
+                reference_id: null,
             };
-            const result = await this.recordTransaction(transactionPayload);
-            if (result.error) {
-                errors.push({
-                    index: i,
-                    code: result.error.code,
-                    message: result.error.message,
-                });
-            }
-            else {
-                successCount++;
-            }
-        }
-        if (successCount === 0 && items.length > 0) {
+        });
+        const result = await this.repository.executeBatchTransactions({
+            org_id,
+            performed_by_user_id,
+            items: normalizedItems,
+        });
+        if (result.error || !result.data) {
             return {
                 data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_BATCH_TRANSACTION_FAILED', 'All items in the batch failed to process.', errors),
+                error: (0, inventory_types_1.toInventoryError)(result.error?.code ?? 'INVENTORY_BATCH_TRANSACTION_FAILED', result.error?.message ?? 'Failed to process inventory batch update.', result.error?.details),
             };
         }
+        void activity_log_service_1.ActivityLogService.recordActivityLog({
+            orgId: org_id,
+            actorUserId: performed_by_user_id,
+            action: 'inventory.batch_updated',
+            entityType: 'inventory',
+            entityLabel: `${result.data.transactions.length} batch movements`,
+            description: `Processed atomic batch inventory update (${result.data.transactions.length} movements).`,
+            metadata: {
+                reason: reason ?? null,
+                source: source ?? 'batch_update',
+                count: result.data.transactions.length,
+                blood_types: Array.from(new Set(normalizedItems.map((i) => i.blood_type))),
+            },
+        });
         return {
             data: {
-                success_count: successCount,
-                error_count: errors.length,
-                errors,
+                success_count: result.data.transactions.length,
+                error_count: 0,
+                errors: [],
             },
             error: null,
         };
@@ -500,38 +389,82 @@ class InventoryService {
     async getTransactions(orgId, query) {
         const page = Math.max(1, query.page ?? 1);
         const limit = Math.max(1, Math.min(100, query.limit ?? 10));
-        const transactionsTable = this.supabase.from('blood_inventory_transactions');
-        let dbQuery = transactionsTable
-            .select('*', { count: 'exact' })
-            .eq('org_id', orgId);
-        if (query.date) {
-            const nextDate = new Date(query.date);
-            if (!isNaN(nextDate.getTime())) {
-                nextDate.setUTCDate(nextDate.getUTCDate() + 1);
-                const nextDateStr = nextDate.toISOString().slice(0, 10);
-                dbQuery = dbQuery
-                    .gte('created_at', `${query.date}T00:00:00.000Z`)
-                    .lt('created_at', `${nextDateStr}T00:00:00.000Z`);
-            }
-        }
-        const from = (page - 1) * limit;
-        const to = page * limit - 1;
-        const { data, error, count } = await dbQuery
-            .order('created_at', { ascending: false })
-            .range(from, to);
-        if (error) {
+        const result = await this.repository.listTransactionsPaginated(orgId, {
+            page,
+            limit,
+            date: query.date,
+        });
+        if (result.error || !result.data) {
             return {
                 data: null,
-                error: (0, inventory_types_1.toInventoryError)('INVENTORY_TRANSACTIONS_FETCH_FAILED', 'Failed to load inventory transactions.', error),
+                error: (0, inventory_types_1.toInventoryError)(result.error?.code ?? 'INVENTORY_TRANSACTIONS_FETCH_FAILED', result.error?.message ?? 'Failed to load inventory transactions.', result.error?.details),
             };
         }
         return {
             data: {
-                items: (data ?? []),
-                total: count ?? 0,
+                items: result.data.items,
+                total: result.data.total,
                 page,
                 limit,
             },
+            error: null,
+        };
+    }
+    async updateThresholds(input) {
+        const parsed = exports.UpdateThresholdsSchema.safeParse(input);
+        if (!parsed.success) {
+            return {
+                data: null,
+                error: (0, inventory_types_1.toInventoryError)('INVENTORY_THRESHOLDS_INVALID', 'Invalid safety thresholds payload.', parsed.error.issues),
+            };
+        }
+        const { org_id, updated_by_user_id, thresholds } = parsed.data;
+        const typedThresholds = {};
+        for (const bt of types_1.BLOOD_TYPES) {
+            if (typeof thresholds[bt] === 'number') {
+                typedThresholds[bt] = thresholds[bt];
+            }
+        }
+        const result = await this.repository.upsertThresholds(org_id, updated_by_user_id, typedThresholds);
+        if (result.error || !result.data) {
+            return {
+                data: null,
+                error: (0, inventory_types_1.toInventoryError)(result.error?.code ?? 'INVENTORY_THRESHOLDS_UPDATE_FAILED', result.error?.message ?? 'Failed to save inventory safety thresholds.', result.error?.details),
+            };
+        }
+        void activity_log_service_1.ActivityLogService.recordActivityLog({
+            orgId: org_id,
+            actorUserId: updated_by_user_id,
+            action: 'inventory.thresholds_updated',
+            entityType: 'inventory',
+            entityLabel: 'Safety thresholds',
+            description: `Updated blood inventory safety thresholds for ${Object.keys(typedThresholds).length} blood type(s).`,
+            metadata: { thresholds: typedThresholds },
+        });
+        return {
+            data: { thresholds: result.data },
+            error: null,
+        };
+    }
+    async resetThresholds(orgId, actorUserId) {
+        const result = await this.repository.resetThresholds(orgId);
+        if (result.error || !result.data) {
+            return {
+                data: null,
+                error: (0, inventory_types_1.toInventoryError)(result.error?.code ?? 'INVENTORY_THRESHOLDS_RESET_FAILED', result.error?.message ?? 'Failed to reset inventory safety thresholds.', result.error?.details),
+            };
+        }
+        void activity_log_service_1.ActivityLogService.recordActivityLog({
+            orgId,
+            actorUserId,
+            action: 'inventory.thresholds_reset',
+            entityType: 'inventory',
+            entityLabel: 'Safety thresholds',
+            description: 'Reset blood inventory safety thresholds to system defaults.',
+            metadata: { deleted_count: result.data.deletedCount },
+        });
+        return {
+            data: { reset: true, deleted_count: result.data.deletedCount },
             error: null,
         };
     }

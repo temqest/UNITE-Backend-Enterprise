@@ -1,16 +1,23 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getDatabaseConfig } from '../config/database.config';
 import { PostgresActivityLogRepository } from './aws-postgres/activity-log.pg.repository';
+import { PostgresAnalyticsRepository } from './aws-postgres/analytics.pg.repository';
 import { LocalPostgresAuthIdentityProvider } from './aws-postgres/auth-identity.local.provider';
 import { PostgresDashboardReadRepository } from './aws-postgres/dashboard-read.pg.repository';
+import { PostgresEventsRepository } from './aws-postgres/events.pg.repository';
 import { PostgresFacilityRegistrationRepository } from './aws-postgres/facility-registration.pg.repository';
 import { PostgresInventoryRepository } from './aws-postgres/inventory.pg.repository';
+import { PostgresPlottingCalendarRepository } from './aws-postgres/plotting-calendar.pg.repository';
+import { PostgresRequisitionRepository } from './aws-postgres/requisitions.pg.repository';
 import { PostgresWaitlistRepository } from './aws-postgres/waitlist.pg.repository';
 import { SupabaseActivityLogRepository } from './supabase/activity-log.supabase.repository';
+import { SupabaseAnalyticsRepository } from './supabase/analytics.supabase.repository';
 import { SupabaseAuthIdentityProvider } from './supabase/auth-identity.supabase.provider';
 import { SupabaseFacilityRegistrationRepository } from './supabase/facility-registration.supabase.repository';
 import { SupabaseInventoryRepository } from './supabase/inventory.supabase.repository';
 import { SupabaseWaitlistRepository } from './supabase/waitlist.supabase.repository';
+import type { AnalyticsRepository } from '../models/analytics/types';
+import type { RequisitionRepository } from '../models/requisitions/types';
 import type {
   ActivityLogRepository,
   AuthIdentityProvider,
@@ -80,4 +87,27 @@ export function createActivityLogRepository(
 
 export function createDashboardReadRepository(): DashboardReadRepository {
   return new PostgresDashboardReadRepository();
+}
+
+export function createAnalyticsRepository(
+  supabaseClient?: SupabaseClient
+): AnalyticsRepository {
+  const config = getDatabaseConfig();
+  if (config.provider === 'aws_postgres') {
+    return new PostgresAnalyticsRepository();
+  }
+
+  return new SupabaseAnalyticsRepository(resolveSupabaseClient(supabaseClient));
+}
+
+export function createRequisitionRepository(): RequisitionRepository {
+  return new PostgresRequisitionRepository();
+}
+
+export function createEventsRepository(): PostgresEventsRepository {
+  return new PostgresEventsRepository();
+}
+
+export function createPlottingCalendarRepository(): PostgresPlottingCalendarRepository {
+  return new PostgresPlottingCalendarRepository();
 }

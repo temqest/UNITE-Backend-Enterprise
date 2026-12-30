@@ -1,8 +1,20 @@
-import { z } from 'zod';
 import { PlottingCalendarService } from '../../../../services/events/plotting-calendar.service';
 import type { EventActorContext, PlottingCalendarFilter } from '../../../../services/events/event.types';
-import type { PlottingCalendarAvailabilityInput, PlottingCalendarCreateInput, PlottingCalendarUpdateInput } from '../../../../models/events/types';
+import type {
+  PlottingCalendarAvailabilityInput,
+  PlottingCalendarCreateInput,
+  PlottingCalendarUpdateInput,
+} from '../../../../models/events/types';
+import { getDatabaseConfig } from '../../../../config/database.config';
+import { createPlottingCalendarRepository } from '../../../../repositories/factory';
 import { supabaseServer } from '../../../../lib/supabase/supabase.client';
+import {
+  availabilityQuerySchema,
+  createPlottingCalendarBodySchema,
+  plotEventBodySchema,
+  saveAvailabilityBodySchema,
+  updatePlottingCalendarBodySchema,
+} from '../../validators/events/events.validator';
 
 interface UserRole {
   type?: string;
@@ -30,34 +42,16 @@ interface Response {
 }
 
 const plottingCalendarService = new PlottingCalendarService(supabaseServer);
+const plottingPgRepo = createPlottingCalendarRepository();
+
+function isAwsPostgres(): boolean {
+  return getDatabaseConfig().provider === 'aws_postgres';
+}
 
 function sendError(res: Response, statusCode: number, code: string, message: string, details?: unknown): void {
   res.status(statusCode).json({
     success: false,
-    error: {
-      code,
-      message,
-      details,
-    },
-  });
-}
-
-function isPlottingCalendarAccessTypeConstraintViolation(error: { code?: string; message?: string } | null | undefined): boolean {
-  return error?.code === 'PLOTTING_CALENDAR_ACCESS_TYPE_CONSTRAINT_VIOLATION';
-}
-
-function logPlottingCalendarConstraintViolation(action: 'create' | 'update', error: unknown): void {
-  if (process.env.NODE_ENV === 'production') {
-    return;
-  }
-
-  const candidate = error as { code?: string; message?: string; details?: { code?: string; message?: string } } | null | undefined;
-  console.warn('[plotting-calendars] access type constraint violation', {
-    action,
-    code: candidate?.code,
-    message: candidate?.message,
-    dbCode: candidate?.details?.code,
-    dbMessage: candidate?.details?.message,
+    error: { code, message, ...(details !== undefined ? { details } : {}) },
   });
 }
 
@@ -79,7 +73,6 @@ function requireAuthedOrgUser(req: Request, res: Response): AuthenticatedUser | 
     sendError(res, 401, 'UNAUTHORIZED', 'Active authenticated organization user required.');
     return null;
   }
-
   return req.user;
 }
 
@@ -87,12 +80,16 @@ function parseStringArray(input: unknown): string[] | undefined {
   if (Array.isArray(input)) {
     return input.filter((item): item is string => typeof item === 'string');
   }
-
   if (typeof input === 'string') {
     return input.split(',').map((item) => item.trim()).filter(Boolean);
   }
-
   return undefined;
+}
+
+function statusCodeForError(code?: string): number {
+  if (code === 'PERMISSION_DENIED') return 403;
+  if (code === 'PLOTTING_CALENDAR_NOT_FOUND') return 404;
+  return 400;
 }
 
 export async function listPlottingCalendarsController(req: Request, res: Response): Promise<void> {
@@ -102,22 +99,26 @@ export async function listPlottingCalendarsController(req: Request, res: Respons
 
     const query = req.query ?? {};
     const filter: PlottingCalendarFilter = {
-      org_id: typeof query.org_id === 'string' ? query.org_id : user.org_id,
+      org_id: user.org_id,
       statuses: parseStringArray(query.status ?? query.statuses) as PlottingCalendarFilter['statuses'],
       search: typeof query.search === 'string' ? query.search : undefined,
-      limit: typeof query.limit === 'string' ? Number.parseInt(query.limit, 10) : undefined,
-      offset: typeof query.offset === 'string' ? Number.parseInt(query.offset, 10) : undefined,
+      limit: typeof query.limit === 'number' ? query.limit : typeof query.limit === 'string' ? Number.parseInt(query.limit, 10) : undefined,
+      offset: typeof query.offset === 'number' ? query.offset : typeof query.offset === 'string' ? Number.parseInt(query.offset, 10) : undefined,
     };
 
-    const result = await plottingCalendarService.listCalendars(toActor(user), filter);
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.listCalendars(actor, filter)
+      : await plottingCalendarService.listCalendars(actor, filter);
+
     if (result.error || !result.data) {
-      sendError(res, 400, result.error?.code ?? 'PLOTTING_CALENDAR_LIST_FAILED', result.error?.message ?? 'Failed to list plotting calendars.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_CALENDAR_LIST_FAILED', result.error?.message ?? 'Failed to list plotting calendars.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_LIST_ERROR', 'Unexpected error while listing plotting calendars.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_LIST_ERROR', 'Unexpected error while listing plotting calendars.');
   }
 }
 
@@ -132,15 +133,19 @@ export async function getPlottingCalendarController(req: Request, res: Response)
       return;
     }
 
-    const result = await plottingCalendarService.getCalendar(toActor(user), calendarId);
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.getCalendar(actor, calendarId)
+      : await plottingCalendarService.getCalendar(actor, calendarId);
+
     if (result.error || !result.data) {
-      sendError(res, 404, result.error?.code ?? 'PLOTTING_CALENDAR_NOT_FOUND', result.error?.message ?? 'Plotting calendar not found.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_CALENDAR_NOT_FOUND', result.error?.message ?? 'Plotting calendar not found.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_GET_ERROR', 'Unexpected error while fetching plotting calendar.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_GET_ERROR', 'Unexpected error while fetching plotting calendar.');
   }
 }
 
@@ -149,32 +154,30 @@ export async function createPlottingCalendarController(req: Request, res: Respon
     const user = requireAuthedOrgUser(req, res);
     if (!user) return;
 
-    const payload = {
-      ...(req.body ?? {}),
-      org_id: typeof req.body?.org_id === 'string' ? req.body.org_id : user.org_id,
-    } as PlottingCalendarCreateInput;
+    const validated = createPlottingCalendarBodySchema.safeParse(req.body ?? {});
+    if (!validated.success) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid plotting calendar payload.', validated.error.issues);
+      return;
+    }
 
-    const result = await plottingCalendarService.createCalendar(toActor(user), payload);
+    const payload: PlottingCalendarCreateInput = {
+      ...validated.data,
+      org_id: user.org_id!,
+    };
+
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.createCalendar(actor, payload)
+      : await plottingCalendarService.createCalendar(actor, payload);
+
     if (result.error || !result.data) {
-      if (isPlottingCalendarAccessTypeConstraintViolation(result.error)) {
-        logPlottingCalendarConstraintViolation('create', result.error);
-      }
-
-      sendError(
-        res,
-        400,
-        result.error?.code ?? 'PLOTTING_CALENDAR_CREATE_FAILED',
-        isPlottingCalendarAccessTypeConstraintViolation(result.error)
-          ? 'Failed to create plotting calendar.'
-          : result.error?.message ?? 'Failed to create plotting calendar.',
-        result.error?.details
-      );
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_CALENDAR_CREATE_FAILED', result.error?.message ?? 'Failed to create plotting calendar.');
       return;
     }
 
     res.status(201).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_CREATE_ERROR', 'Unexpected error while creating plotting calendar.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_CREATE_ERROR', 'Unexpected error while creating plotting calendar.');
   }
 }
 
@@ -189,27 +192,25 @@ export async function updatePlottingCalendarController(req: Request, res: Respon
       return;
     }
 
-    const result = await plottingCalendarService.updateCalendar(toActor(user), calendarId, (req.body ?? {}) as PlottingCalendarUpdateInput);
-    if (result.error || !result.data) {
-      if (isPlottingCalendarAccessTypeConstraintViolation(result.error)) {
-        logPlottingCalendarConstraintViolation('update', result.error);
-      }
+    const validated = updatePlottingCalendarBodySchema.safeParse(req.body ?? {});
+    if (!validated.success) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid plotting calendar update payload.', validated.error.issues);
+      return;
+    }
 
-      sendError(
-        res,
-        400,
-        result.error?.code ?? 'PLOTTING_CALENDAR_UPDATE_FAILED',
-        isPlottingCalendarAccessTypeConstraintViolation(result.error)
-          ? 'Failed to update plotting calendar.'
-          : result.error?.message ?? 'Failed to update plotting calendar.',
-        result.error?.details
-      );
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.updateCalendar(actor, calendarId, validated.data as PlottingCalendarUpdateInput)
+      : await plottingCalendarService.updateCalendar(actor, calendarId, validated.data as PlottingCalendarUpdateInput);
+
+    if (result.error || !result.data) {
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_CALENDAR_UPDATE_FAILED', result.error?.message ?? 'Failed to update plotting calendar.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_UPDATE_ERROR', 'Unexpected error while updating plotting calendar.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_UPDATE_ERROR', 'Unexpected error while updating plotting calendar.');
   }
 }
 
@@ -224,15 +225,19 @@ export async function deletePlottingCalendarController(req: Request, res: Respon
       return;
     }
 
-    const result = await plottingCalendarService.deleteCalendar(toActor(user), calendarId);
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.deleteCalendar(actor, calendarId)
+      : await plottingCalendarService.deleteCalendar(actor, calendarId);
+
     if (result.error) {
-      sendError(res, 400, result.error.code, result.error.message, result.error.details);
+      sendError(res, statusCodeForError(result.error.code), result.error.code, result.error.message);
       return;
     }
 
     res.status(200).json({ success: true, data: null });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_DELETE_ERROR', 'Unexpected error while deleting plotting calendar.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_DELETE_ERROR', 'Unexpected error while deleting plotting calendar.');
   }
 }
 
@@ -247,15 +252,19 @@ export async function regeneratePlottingCalendarAccessCodeController(req: Reques
       return;
     }
 
-    const result = await plottingCalendarService.regenerateAccessCode(toActor(user), calendarId);
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.regenerateAccessCode(actor, calendarId)
+      : await plottingCalendarService.regenerateAccessCode(actor, calendarId);
+
     if (result.error || !result.data) {
-      sendError(res, 400, result.error?.code ?? 'PLOTTING_CALENDAR_REGENERATE_FAILED', result.error?.message ?? 'Failed to regenerate access code.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_CALENDAR_REGENERATE_FAILED', result.error?.message ?? 'Failed to regenerate access code.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_REGENERATE_ERROR', 'Unexpected error while regenerating access code.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_REGENERATE_ERROR', 'Unexpected error while regenerating access code.');
   }
 }
 
@@ -270,15 +279,19 @@ export async function getPlottingCalendarAvailableSlotsController(req: Request, 
       return;
     }
 
-    const result = await plottingCalendarService.getAvailableSlots(toActor(user), calendarId);
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.getAvailableSlots(actor, calendarId)
+      : await plottingCalendarService.getAvailableSlots(actor, calendarId);
+
     if (result.error || !result.data) {
-      sendError(res, 400, result.error?.code ?? 'PLOTTING_CALENDAR_SLOTS_FAILED', result.error?.message ?? 'Failed to calculate available slots.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_CALENDAR_SLOTS_FAILED', result.error?.message ?? 'Failed to calculate available slots.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_CALENDAR_SLOTS_ERROR', 'Unexpected error while fetching available slots.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_CALENDAR_SLOTS_ERROR', 'Unexpected error while fetching available slots.');
   }
 }
 
@@ -293,19 +306,25 @@ export async function getPlottingCalendarAvailabilityController(req: Request, re
       return;
     }
 
-    const result = await plottingCalendarService.getAvailability(toActor(user), calendarId, {
-      from: typeof req.query?.from === 'string' ? req.query.from : undefined,
-      to: typeof req.query?.to === 'string' ? req.query.to : undefined,
-    });
+    const validatedQuery = availabilityQuerySchema.safeParse(req.query ?? {});
+    if (!validatedQuery.success) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid availability date range.', validatedQuery.error.issues);
+      return;
+    }
+
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.getAvailability(actor, calendarId, validatedQuery.data)
+      : await plottingCalendarService.getAvailability(actor, calendarId, validatedQuery.data);
 
     if (result.error || !result.data) {
-      sendError(res, 400, result.error?.code ?? 'PLOTTING_AVAILABILITY_FAILED', result.error?.message ?? 'Failed to load availability.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_AVAILABILITY_FAILED', result.error?.message ?? 'Failed to load availability.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_AVAILABILITY_ERROR', 'Unexpected error while fetching availability.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_AVAILABILITY_ERROR', 'Unexpected error while fetching availability.');
   }
 }
 
@@ -320,20 +339,25 @@ export async function savePlottingCalendarAvailabilityController(req: Request, r
       return;
     }
 
-    const result = await plottingCalendarService.upsertAvailability(
-      toActor(user),
-      calendarId,
-      (req.body ?? {}) as unknown as PlottingCalendarAvailabilityInput
-    );
+    const validated = saveAvailabilityBodySchema.safeParse(req.body ?? {});
+    if (!validated.success) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid availability payload.', validated.error.issues);
+      return;
+    }
+
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.upsertAvailability(actor, calendarId, validated.data as PlottingCalendarAvailabilityInput)
+      : await plottingCalendarService.upsertAvailability(actor, calendarId, validated.data as PlottingCalendarAvailabilityInput);
 
     if (result.error || !result.data) {
-      sendError(res, 400, result.error?.code ?? 'PLOTTING_AVAILABILITY_SAVE_FAILED', result.error?.message ?? 'Failed to save availability.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOTTING_AVAILABILITY_SAVE_FAILED', result.error?.message ?? 'Failed to save availability.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOTTING_AVAILABILITY_SAVE_ERROR', 'Unexpected error while saving availability.', error);
+  } catch {
+    sendError(res, 500, 'PLOTTING_AVAILABILITY_SAVE_ERROR', 'Unexpected error while saving availability.');
   }
 }
 
@@ -348,14 +372,24 @@ export async function plotEventFromCalendarController(req: Request, res: Respons
       return;
     }
 
-    const result = await plottingCalendarService.plotEvent(toActor(user), calendarId, req.body ?? {});
+    const validated = plotEventBodySchema.safeParse(req.body ?? {});
+    if (!validated.success) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid plot event payload.', validated.error.issues);
+      return;
+    }
+
+    const actor = toActor(user);
+    const result = isAwsPostgres()
+      ? await plottingPgRepo.plotEvent(actor, calendarId, validated.data)
+      : await plottingCalendarService.plotEvent(actor, calendarId, validated.data);
+
     if (result.error || !result.data) {
-      sendError(res, 400, result.error?.code ?? 'PLOT_EVENT_FAILED', result.error?.message ?? 'Failed to plot event.', result.error?.details);
+      sendError(res, statusCodeForError(result.error?.code), result.error?.code ?? 'PLOT_EVENT_FAILED', result.error?.message ?? 'Failed to plot event.');
       return;
     }
 
     res.status(201).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'PLOT_EVENT_ERROR', 'Unexpected error while plotting event.', error);
+  } catch {
+    sendError(res, 500, 'PLOT_EVENT_ERROR', 'Unexpected error while plotting event.');
   }
 }

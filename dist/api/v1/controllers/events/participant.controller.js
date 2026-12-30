@@ -4,53 +4,18 @@ exports.assignStaffController = assignStaffController;
 exports.applyAsParticipantController = applyAsParticipantController;
 exports.updateParticipantStatusController = updateParticipantStatusController;
 exports.bulkUpdateParticipantStatusController = bulkUpdateParticipantStatusController;
-const zod_1 = require("zod");
 const participants_service_1 = require("../../../../services/events/participants.service");
 const staff_service_1 = require("../../../../services/events/staff.service");
+const database_config_1 = require("../../../../config/database.config");
+const factory_1 = require("../../../../repositories/factory");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const events_validator_1 = require("../../validators/events/events.validator");
 const participantsService = new participants_service_1.EventParticipantsService(supabase_client_1.supabaseServer);
 const staffService = new staff_service_1.EventStaffService(supabase_client_1.supabaseServer);
-const assignStaffValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        event_id: zod_1.z.string().uuid().optional(),
-        user_id: zod_1.z.string().uuid(),
-        assignment_role: zod_1.z.enum(['lead', 'coordinator', 'staff', 'volunteer']),
-        notes: zod_1.z.string().optional().nullable(),
-    })
-        .safeParse(payload),
-};
-const applyParticipantValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        event_id: zod_1.z.string().uuid().optional(),
-        participant_type: zod_1.z.enum(['user', 'donor']),
-        participant_user_id: zod_1.z.string().uuid().optional().nullable(),
-        participant_donor_id: zod_1.z.string().uuid().optional().nullable(),
-        notes: zod_1.z.string().optional().nullable(),
-    })
-        .safeParse(payload),
-};
-const updateParticipantStatusValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        event_id: zod_1.z.string().uuid().optional(),
-        participant_id: zod_1.z.string().uuid().optional(),
-        status: zod_1.z.enum(['applied', 'confirmed', 'participated', 'donated', 'no_show']),
-        notes: zod_1.z.string().optional().nullable(),
-    })
-        .safeParse(payload),
-};
-const bulkUpdateParticipantStatusValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        event_id: zod_1.z.string().uuid().optional(),
-        participant_ids: zod_1.z.array(zod_1.z.string().uuid()).min(1).max(100),
-        status: zod_1.z.enum(['applied', 'confirmed', 'participated', 'donated', 'no_show']),
-        notes: zod_1.z.string().optional().nullable(),
-    })
-        .safeParse(payload),
-};
+const eventsPgRepo = (0, factory_1.createEventsRepository)();
+function isAwsPostgres() {
+    return (0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres';
+}
 function sendError(res, statusCode, error) {
     res.status(statusCode).json({ success: false, error });
 }
@@ -69,13 +34,10 @@ function toActor(user) {
 async function assignStaffController(req, res) {
     try {
         if (!req.user?.id || req.user.is_active === false || !req.user.org_id) {
-            sendError(res, 401, {
-                code: 'UNAUTHORIZED',
-                message: 'Active authenticated organization user required.',
-            });
+            sendError(res, 401, { code: 'UNAUTHORIZED', message: 'Active authenticated organization user required.' });
             return;
         }
-        const parsed = assignStaffValidator.validate(req.body ?? {});
+        const parsed = events_validator_1.assignStaffBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -86,34 +48,30 @@ async function assignStaffController(req, res) {
         }
         const eventId = parsed.data.event_id ?? req.params?.eventId ?? req.params?.id;
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'event_id or eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'event_id or eventId path parameter is required.' });
             return;
         }
-        const result = await staffService.assignStaff(toActor(req.user), {
+        const payload = {
             event_id: eventId,
             user_id: parsed.data.user_id,
             assignment_role: parsed.data.assignment_role,
             notes: parsed.data.notes ?? undefined,
-        });
+        };
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.assignStaff(toActor(req.user), payload)
+            : await staffService.assignStaff(toActor(req.user), payload);
         if (result.error || !result.data) {
-            sendError(res, 400, {
-                code: result.error?.code ?? 'ASSIGN_STAFF_FAILED',
+            const code = result.error?.code ?? 'ASSIGN_STAFF_FAILED';
+            sendError(res, code === 'PERMISSION_DENIED' ? 403 : 400, {
+                code,
                 message: result.error?.message ?? 'Failed to assign staff.',
-                details: result.error?.details,
             });
             return;
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
-        sendError(res, 500, {
-            code: 'ASSIGN_STAFF_ERROR',
-            message: 'Unexpected error while assigning staff.',
-            details: error,
-        });
+    catch {
+        sendError(res, 500, { code: 'ASSIGN_STAFF_ERROR', message: 'Unexpected error while assigning staff.' });
     }
 }
 async function applyAsParticipantController(req, res) {
@@ -126,7 +84,7 @@ async function applyAsParticipantController(req, res) {
             });
             return;
         }
-        const parsed = applyParticipantValidator.validate(req.body ?? {});
+        const parsed = events_validator_1.applyParticipantBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -137,47 +95,40 @@ async function applyAsParticipantController(req, res) {
         }
         const eventId = parsed.data.event_id ?? req.params?.eventId ?? req.params?.id;
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'event_id or eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'event_id or eventId path parameter is required.' });
             return;
         }
-        const result = await participantsService.applyToEvent(toActor(req.user), {
+        const payload = {
             event_id: eventId,
             participant_type: parsed.data.participant_type,
             participant_user_id: parsed.data.participant_user_id ?? req.user.id,
             participant_donor_id: parsed.data.participant_donor_id,
             notes: parsed.data.notes ?? undefined,
-        });
+        };
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.applyParticipant(toActor(req.user), payload)
+            : await participantsService.applyToEvent(toActor(req.user), payload);
         if (result.error || !result.data) {
-            sendError(res, 400, {
-                code: result.error?.code ?? 'PARTICIPANT_APPLY_FAILED',
+            const code = result.error?.code ?? 'PARTICIPANT_APPLY_FAILED';
+            sendError(res, code === 'PERMISSION_DENIED' ? 403 : 400, {
+                code,
                 message: result.error?.message ?? 'Failed to apply as participant.',
-                details: result.error?.details,
             });
             return;
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
-        sendError(res, 500, {
-            code: 'PARTICIPANT_APPLY_ERROR',
-            message: 'Unexpected error while applying as participant.',
-            details: error,
-        });
+    catch {
+        sendError(res, 500, { code: 'PARTICIPANT_APPLY_ERROR', message: 'Unexpected error while applying as participant.' });
     }
 }
 async function updateParticipantStatusController(req, res) {
     try {
         if (!req.user?.id || req.user.is_active === false || !req.user.org_id) {
-            sendError(res, 401, {
-                code: 'UNAUTHORIZED',
-                message: 'Active authenticated organization user required.',
-            });
+            sendError(res, 401, { code: 'UNAUTHORIZED', message: 'Active authenticated organization user required.' });
             return;
         }
-        const parsed = updateParticipantStatusValidator.validate(req.body ?? {});
+        const parsed = events_validator_1.updateParticipantStatusBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -188,54 +139,47 @@ async function updateParticipantStatusController(req, res) {
         }
         const eventId = parsed.data.event_id ?? req.params?.eventId ?? req.params?.id;
         const participantId = parsed.data.participant_id ?? req.params?.participantId;
-        if (!eventId) {
+        if (!eventId || !participantId) {
             sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'event_id or eventId path parameter is required.',
+                code: !eventId ? 'EVENT_ID_REQUIRED' : 'PARTICIPANT_ID_REQUIRED',
+                message: !eventId ? 'event_id or eventId path parameter is required.' : 'participant_id path parameter is required.',
             });
             return;
         }
-        if (!participantId) {
-            sendError(res, 400, {
-                code: 'PARTICIPANT_ID_REQUIRED',
-                message: 'participant_id or participantId path parameter is required.',
-            });
-            return;
-        }
-        const result = await participantsService.updateParticipantStatus(toActor(req.user), {
+        const payload = {
             event_id: eventId,
             participant_id: participantId,
             status: parsed.data.status,
             notes: parsed.data.notes ?? undefined,
-        });
+        };
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.updateParticipantStatus(toActor(req.user), payload)
+            : await participantsService.updateParticipantStatus(toActor(req.user), payload);
         if (result.error || !result.data) {
-            sendError(res, 400, {
-                code: result.error?.code ?? 'PARTICIPANT_STATUS_UPDATE_FAILED',
+            const code = result.error?.code ?? 'PARTICIPANT_STATUS_UPDATE_FAILED';
+            const status = code === 'PERMISSION_DENIED' ? 403 : code === 'PARTICIPANT_NOT_FOUND' ? 404 : 400;
+            sendError(res, status, {
+                code,
                 message: result.error?.message ?? 'Failed to update participant status.',
-                details: result.error?.details,
             });
             return;
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'PARTICIPANT_STATUS_UPDATE_ERROR',
             message: 'Unexpected error while updating participant status.',
-            details: error,
         });
     }
 }
 async function bulkUpdateParticipantStatusController(req, res) {
     try {
         if (!req.user?.id || req.user.is_active === false || !req.user.org_id) {
-            sendError(res, 401, {
-                code: 'UNAUTHORIZED',
-                message: 'Active authenticated organization user required.',
-            });
+            sendError(res, 401, { code: 'UNAUTHORIZED', message: 'Active authenticated organization user required.' });
             return;
         }
-        const parsed = bulkUpdateParticipantStatusValidator.validate(req.body ?? {});
+        const parsed = events_validator_1.bulkUpdateParticipantStatusBodySchema.safeParse(req.body ?? {});
         if (!parsed.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -246,13 +190,27 @@ async function bulkUpdateParticipantStatusController(req, res) {
         }
         const eventId = parsed.data.event_id ?? req.params?.eventId ?? req.params?.id;
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'event_id or eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'event_id or eventId path parameter is required.' });
             return;
         }
         const actor = toActor(req.user);
+        if (isAwsPostgres()) {
+            const result = await eventsPgRepo.bulkUpdateParticipantStatus(actor, {
+                event_id: eventId,
+                participant_ids: parsed.data.participant_ids,
+                status: parsed.data.status,
+                notes: parsed.data.notes ?? null,
+            });
+            if (result.error || !result.data) {
+                sendError(res, 400, {
+                    code: result.error?.code ?? 'BULK_PARTICIPANT_STATUS_UPDATE_FAILED',
+                    message: result.error?.message ?? 'Failed to update participant statuses.',
+                });
+                return;
+            }
+            res.status(200).json({ success: true, data: result.data });
+            return;
+        }
         const updates = await Promise.all(parsed.data.participant_ids.map(async (participantId) => {
             const result = await participantsService.updateParticipantStatus(actor, {
                 event_id: eventId,
@@ -267,28 +225,17 @@ async function bulkUpdateParticipantStatusController(req, res) {
                 error: result.error,
             };
         }));
-        const updated = updates.filter((entry) => entry.success).map((entry) => entry.data);
-        const failed = updates
-            .filter((entry) => !entry.success)
-            .map((entry) => ({
-            participant_id: entry.participant_id,
-            error: entry.error,
-        }));
+        const updated = updates.filter((e) => e.success).map((e) => e.data);
+        const failed = updates.filter((e) => !e.success).map((e) => ({ participant_id: e.participant_id, error: e.error }));
         res.status(200).json({
             success: true,
-            data: {
-                updated,
-                failed,
-                updated_count: updated.length,
-                failed_count: failed.length,
-            },
+            data: { updated, failed, updated_count: updated.length, failed_count: failed.length },
         });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'BULK_PARTICIPANT_STATUS_UPDATE_ERROR',
             message: 'Unexpected error while updating participant statuses.',
-            details: error,
         });
     }
 }

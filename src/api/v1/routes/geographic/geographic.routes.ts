@@ -22,6 +22,8 @@ import {
   listMunicipalitiesController,
   listProvincesController,
   searchLocationController,
+  listGeographicOptionsController,
+  getGeographicBoundariesController,
   updateDistrictController,
   updateMunicipalityController,
   updateProvinceController,
@@ -33,6 +35,8 @@ import {
   districtUpdateSchema,
   districtsByProvinceParamSchema,
   hierarchyQuerySchema,
+  coverageOptionsQuerySchema,
+  boundariesQuerySchema,
   locationSearchQuerySchema,
   municipalitiesByDistrictParamSchema,
   municipalityCreateSchema,
@@ -225,6 +229,22 @@ geographicRouter.get(
   requireActiveUser,
   validateMiddleware(schemaValidator(hierarchyQuerySchema), 'query'),
   asyncHandler(getLocationHierarchyController as any)
+);
+
+geographicRouter.get(
+  '/options',
+  authMiddleware,
+  requireActiveUser,
+  validateMiddleware(schemaValidator(coverageOptionsQuerySchema), 'query'),
+  asyncHandler(listGeographicOptionsController as any)
+);
+
+geographicRouter.get(
+  '/boundaries',
+  authMiddleware,
+  requireActiveUser,
+  validateMiddleware(schemaValidator(boundariesQuerySchema), 'query'),
+  asyncHandler(getGeographicBoundariesController as any)
 );
 
 export { geographicRouter };

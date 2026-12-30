@@ -4,6 +4,8 @@ exports.listStaffController = listStaffController;
 exports.createStaffManagementController = createStaffManagementController;
 exports.updateStaffManagementController = updateStaffManagementController;
 exports.deleteStaffManagementController = deleteStaffManagementController;
+const database_config_1 = require("../../../../config/database.config");
+const factory_1 = require("../../../../repositories/factory");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
 const user_service_1 = require("../../../../services/users/user.service");
 const notification_service_1 = require("../../../../services/notifications/notification.service");
@@ -80,6 +82,27 @@ async function listStaffController(req, res) {
         }
         const roleFilter = normalizeOptionalText(req.query?.role);
         const search = normalizeOptionalText(req.query?.search);
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+            const repo = (0, factory_1.createDashboardReadRepository)();
+            const pgResult = await repo.listStaff({
+                orgId: req.user.org_id,
+                excludeUserId: req.user.id,
+                requesterRole: req.user.role?.type,
+                roleFilter: roleFilter ?? undefined,
+                search: search ?? undefined,
+            });
+            if (pgResult.error || !pgResult.data) {
+                sendError(res, 400, {
+                    code: pgResult.error?.code ?? 'STAFF_LIST_FAILED',
+                    message: pgResult.error?.message ?? 'Failed to list staff users.',
+                    details: pgResult.error?.details,
+                });
+                return;
+            }
+            const users = pgResult.data.map((user) => shapeStaffResponse(user));
+            res.status(200).json({ success: true, data: users });
+            return;
+        }
         let query = supabase_client_1.supabaseServer
             .from('users')
             .select('*')
