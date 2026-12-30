@@ -9,6 +9,8 @@ exports.listPublicDonorEventsController = listPublicDonorEventsController;
 exports.applyDonorToEventController = applyDonorToEventController;
 exports.cancelDonorEventRegistrationController = cancelDonorEventRegistrationController;
 exports.listDonorRegistrationsController = listDonorRegistrationsController;
+const database_config_1 = require("../../../../config/database.config");
+const local_auth_service_1 = require("../../../../services/auth/local-auth.service");
 const donor_service_1 = require("../../../../services/users/donor.service");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
 const donorService = new donor_service_1.DonorService(supabase_client_1.supabaseServer);
@@ -21,6 +23,31 @@ async function donorSignupController(req, res) {
         const bloodTypeRaw = typeof body.blood_type === 'string'
             ? body.blood_type
             : (typeof body.bloodType === 'string' ? body.bloodType : undefined);
+        const dbConfig = (0, database_config_1.getDatabaseConfig)();
+        if (dbConfig.authProvider === 'local_jwt' || dbConfig.provider === 'aws_postgres') {
+            const localAuth = new local_auth_service_1.LocalAuthService();
+            const localRes = await localAuth.donorSignup({
+                email: String(body.email ?? ''),
+                password: String(body.password ?? ''),
+                first_name: String(body.firstName ?? body.first_name ?? ''),
+                last_name: String(body.lastName ?? body.last_name ?? ''),
+                blood_type: bloodTypeRaw ? bloodTypeRaw.toUpperCase() : undefined,
+                phone_number: typeof body.phone_number === 'string'
+                    ? body.phone_number
+                    : (typeof body.phoneNumber === 'string' ? body.phoneNumber : undefined),
+                province: typeof body.province === 'string' ? body.province : undefined,
+                city: typeof body.city === 'string' ? body.city : undefined,
+            });
+            if (localRes.error || !localRes.data) {
+                sendError(res, localRes.error?.statusCode ?? 400, {
+                    code: localRes.error?.code ?? 'DONOR_SIGNUP_FAILED',
+                    message: localRes.error?.message ?? 'Failed to create donor signup.',
+                });
+                return;
+            }
+            res.status(201).json({ success: true, data: localRes.data });
+            return;
+        }
         const result = await donorService.donorSignup({
             email: String(body.email ?? ''),
             password: String(body.password ?? ''),

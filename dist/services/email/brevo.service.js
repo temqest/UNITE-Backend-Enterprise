@@ -65,7 +65,10 @@ function assertBrevoSmtpConfig(config) {
         throw createEmailServiceError('BREVO_SMPT_Password or BREVO_SMPT_KEY is missing.', 'AUTH_FAILED');
     }
 }
-assertBrevoSmtpConfig(brevoConfig);
+const isBrevoConfigured = Boolean(brevoConfig.smtpHost && brevoConfig.smtpLogin && brevoConfig.smtpPassword);
+if (!isBrevoConfigured) {
+    console.warn('[email] Brevo SMTP credentials are not configured yet; API will run without outbound email until BREVO_SMPT_Login and BREVO_SMPT_Password are set.');
+}
 exports.brevoTransporter = nodemailer_1.default.createTransport({
     host: brevoConfig.smtpHost,
     port: brevoConfig.smtpPort,
@@ -83,6 +86,7 @@ exports.brevoTransporter = nodemailer_1.default.createTransport({
     },
 });
 async function verifyBrevoConnection() {
+    assertBrevoSmtpConfig(brevoConfig);
     try {
         await exports.brevoTransporter.verify();
         return true;

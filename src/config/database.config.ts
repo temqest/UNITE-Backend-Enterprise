@@ -1,9 +1,11 @@
 export type DatabaseProvider = 'supabase' | 'aws_postgres';
 export type AuthProvider = 'supabase' | 'aws_cognito' | 'local_jwt';
+export type EmailVerificationMode = 'silent_approve' | 'otp';
 
 export interface DatabaseConfig {
   provider: DatabaseProvider;
   authProvider: AuthProvider;
+  emailVerificationMode: EmailVerificationMode;
   awsPostgres: {
     connectionString?: string;
     host?: string;
@@ -50,10 +52,14 @@ export function getDatabaseConfig(): DatabaseConfig {
         : 'supabase';
 
   const sslMode = (readEnv('PGSSLMODE') ?? 'require').toLowerCase();
+  const rawVerificationMode = (readEnv('EMAIL_VERIFICATION_MODE') ?? 'silent_approve').toLowerCase();
+  const emailVerificationMode: EmailVerificationMode =
+    rawVerificationMode === 'otp' ? 'otp' : 'silent_approve';
 
   return {
     provider,
     authProvider,
+    emailVerificationMode,
     awsPostgres: {
       connectionString: readEnv('DATABASE_URL') ?? readEnv('AWS_RDS_DATABASE_URL'),
       host: readEnv('PGHOST') ?? readEnv('AWS_RDS_HOST'),

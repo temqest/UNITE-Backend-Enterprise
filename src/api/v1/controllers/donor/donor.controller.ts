@@ -1,3 +1,5 @@
+import { getDatabaseConfig } from '../../../../config/database.config';
+import { LocalAuthService } from '../../../../services/auth/local-auth.service';
 import { DonorService } from '../../../../services/users/donor.service';
 import { supabaseServer } from '../../../../lib/supabase/supabase.client';
 
@@ -44,6 +46,34 @@ export async function donorSignupController(req: Request, res: Response): Promis
     const bloodTypeRaw = typeof body.blood_type === 'string'
       ? body.blood_type
       : (typeof body.bloodType === 'string' ? body.bloodType : undefined);
+
+    const dbConfig = getDatabaseConfig();
+    if (dbConfig.authProvider === 'local_jwt' || dbConfig.provider === 'aws_postgres') {
+      const localAuth = new LocalAuthService();
+      const localRes = await localAuth.donorSignup({
+        email: String(body.email ?? ''),
+        password: String(body.password ?? ''),
+        first_name: String(body.firstName ?? body.first_name ?? ''),
+        last_name: String(body.lastName ?? body.last_name ?? ''),
+        blood_type: bloodTypeRaw ? bloodTypeRaw.toUpperCase() : undefined,
+        phone_number: typeof body.phone_number === 'string'
+          ? body.phone_number
+          : (typeof body.phoneNumber === 'string' ? body.phoneNumber : undefined),
+        province: typeof body.province === 'string' ? body.province : undefined,
+        city: typeof body.city === 'string' ? body.city : undefined,
+      });
+
+      if (localRes.error || !localRes.data) {
+        sendError(res, localRes.error?.statusCode ?? 400, {
+          code: localRes.error?.code ?? 'DONOR_SIGNUP_FAILED',
+          message: localRes.error?.message ?? 'Failed to create donor signup.',
+        });
+        return;
+      }
+
+      res.status(201).json({ success: true, data: localRes.data });
+      return;
+    }
 
     const result = await donorService.donorSignup({
       email: String(body.email ?? ''),

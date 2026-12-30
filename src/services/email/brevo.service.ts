@@ -85,7 +85,15 @@ function assertBrevoSmtpConfig(config: BrevoEnvConfig): void {
   }
 }
 
-assertBrevoSmtpConfig(brevoConfig);
+const isBrevoConfigured = Boolean(
+  brevoConfig.smtpHost && brevoConfig.smtpLogin && brevoConfig.smtpPassword
+);
+
+if (!isBrevoConfigured) {
+  console.warn(
+    '[email] Brevo SMTP credentials are not configured yet; API will run without outbound email until BREVO_SMPT_Login and BREVO_SMPT_Password are set.'
+  );
+}
 
 export const brevoTransporter: Transporter = nodemailer.createTransport({
   host: brevoConfig.smtpHost,
@@ -105,6 +113,7 @@ export const brevoTransporter: Transporter = nodemailer.createTransport({
 });
 
 export async function verifyBrevoConnection(): Promise<boolean> {
+  assertBrevoSmtpConfig(brevoConfig);
   try {
     await brevoTransporter.verify();
     return true;

@@ -24,9 +24,12 @@ function getDatabaseConfig() {
             ? 'local_jwt'
             : 'supabase';
     const sslMode = (readEnv('PGSSLMODE') ?? 'require').toLowerCase();
+    const rawVerificationMode = (readEnv('EMAIL_VERIFICATION_MODE') ?? 'silent_approve').toLowerCase();
+    const emailVerificationMode = rawVerificationMode === 'otp' ? 'otp' : 'silent_approve';
     return {
         provider,
         authProvider,
+        emailVerificationMode,
         awsPostgres: {
             connectionString: readEnv('DATABASE_URL') ?? readEnv('AWS_RDS_DATABASE_URL'),
             host: readEnv('PGHOST') ?? readEnv('AWS_RDS_HOST'),

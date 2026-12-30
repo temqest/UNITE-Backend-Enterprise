@@ -28,6 +28,17 @@ function logAuthDecision(req, decision, reasonCode, userId, role, orgId) {
     console.info(output);
 }
 async function defaultGetUserFromRequest(authHeader) {
+    const { getDatabaseConfig } = require('../config/database.config');
+    const dbConfig = getDatabaseConfig();
+    if (dbConfig.authProvider === 'local_jwt' || dbConfig.provider === 'aws_postgres') {
+        const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+        if (!token)
+            return null;
+        const { LocalAuthService } = require('../services/auth/local-auth.service');
+        const localAuth = new LocalAuthService();
+        const resolved = await localAuth.getUserFromAccessToken(token);
+        return resolved?.user ?? null;
+    }
     const authService = require('../services/auth/session.service');
     return authService.getUserFromRequest(authHeader);
 }

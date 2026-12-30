@@ -1,5 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getDatabaseConfig } from '../config/database.config';
+import { LocalPostgresAuthIdentityProvider } from './aws-postgres/auth-identity.local.provider';
+import { PostgresFacilityRegistrationRepository } from './aws-postgres/facility-registration.pg.repository';
+import { PostgresWaitlistRepository } from './aws-postgres/waitlist.pg.repository';
 import { SupabaseAuthIdentityProvider } from './supabase/auth-identity.supabase.provider';
 import { SupabaseFacilityRegistrationRepository } from './supabase/facility-registration.supabase.repository';
 import { SupabaseWaitlistRepository } from './supabase/waitlist.supabase.repository';
@@ -9,16 +12,10 @@ import type {
   WaitlistRepository,
 } from './types';
 
-function assertAwsAdapterReady(providerName: string): never {
-  throw new Error(
-    `[db-factory] Provider "${providerName}" is configured, but the AWS PostgreSQL / Cognito adapter has not been connected yet. Install "pg" (and AWS SDK if using Cognito) and implement the adapter in src/repositories/aws-postgres/.`
-  );
-}
-
 export function createWaitlistRepository(supabaseClient?: SupabaseClient): WaitlistRepository {
   const config = getDatabaseConfig();
   if (config.provider === 'aws_postgres') {
-    assertAwsAdapterReady('aws_postgres');
+    return new PostgresWaitlistRepository();
   }
 
   const client = supabaseClient ?? (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient);
@@ -30,7 +27,7 @@ export function createFacilityRegistrationRepository(
 ): FacilityRegistrationRepository {
   const config = getDatabaseConfig();
   if (config.provider === 'aws_postgres') {
-    assertAwsAdapterReady('aws_postgres');
+    return new PostgresFacilityRegistrationRepository();
   }
 
   const client = supabaseClient ?? (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient);
@@ -41,8 +38,8 @@ export function createAuthIdentityProvider(
   supabaseClient?: SupabaseClient
 ): AuthIdentityProvider {
   const config = getDatabaseConfig();
-  if (config.authProvider === 'aws_cognito' || config.authProvider === 'local_jwt') {
-    assertAwsAdapterReady(config.authProvider);
+  if (config.authProvider === 'local_jwt' || config.provider === 'aws_postgres') {
+    return new LocalPostgresAuthIdentityProvider();
   }
 
   const client = supabaseClient ?? (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient);
