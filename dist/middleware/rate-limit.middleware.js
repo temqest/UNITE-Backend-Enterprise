@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.notificationsWriteRateLimiter = exports.notificationsReadRateLimiter = exports.publicFormRateLimiter = exports.calendarAccessRateLimiter = exports.authForgotPasswordRateLimiter = exports.authOtpRateLimiter = exports.authSignupRateLimiter = exports.authLoginRateLimiter = void 0;
+exports.notificationsWriteRateLimiter = exports.notificationsReadRateLimiter = exports.publicReadRateLimiter = exports.publicFormRateLimiter = exports.calendarAccessRateLimiter = exports.authForgotPasswordRateLimiter = exports.authOtpRateLimiter = exports.authSignupRateLimiter = exports.authLoginRateLimiter = void 0;
 const express_rate_limit_1 = __importDefault(require("express-rate-limit"));
 function getEnvInt(name, fallback) {
     const raw = process.env[name];
@@ -60,6 +60,13 @@ exports.calendarAccessRateLimiter = (0, express_rate_limit_1.default)({
 exports.publicFormRateLimiter = (0, express_rate_limit_1.default)({
     windowMs: getEnvInt('PUBLIC_FORM_RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000),
     max: getEnvInt('PUBLIC_FORM_RATE_LIMIT_MAX', 15),
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: rateLimitErrorHandler,
+});
+exports.publicReadRateLimiter = (0, express_rate_limit_1.default)({
+    windowMs: getEnvInt('PUBLIC_READ_RATE_LIMIT_WINDOW_MS', 60 * 1000),
+    max: getEnvInt('PUBLIC_READ_RATE_LIMIT_MAX', 60),
     standardHeaders: true,
     legacyHeaders: false,
     handler: rateLimitErrorHandler,

@@ -23,6 +23,7 @@ interface Request {
 interface Response {
   status: (code: number) => Response;
   json: (body: unknown) => void;
+  setHeader?: (name: string, value: string) => void;
 }
 
 interface ApiError {
@@ -245,30 +246,48 @@ export async function listPublicDonorEventsController(req: Request, res: Respons
   try {
     const query = req.query ?? {};
     const result = await donorService.listPublicEvents({
+      search: typeof query.search === 'string' ? query.search : undefined,
       from_date: typeof query.from_date === 'string' ? query.from_date : undefined,
       to_date: typeof query.to_date === 'string' ? query.to_date : undefined,
       type: typeof query.type === 'string' ? query.type : undefined,
       province: typeof query.province === 'string' ? query.province : undefined,
       city: typeof query.city === 'string' ? query.city : undefined,
-      limit: typeof query.limit === 'string' ? Number(query.limit) : undefined,
-      offset: typeof query.offset === 'string' ? Number(query.offset) : undefined,
+      availability:
+        query.availability === 'open' || query.availability === 'limited' || query.availability === 'all'
+          ? query.availability
+          : undefined,
+      sort:
+        query.sort === 'nearest' || query.sort === 'soonest' || query.sort === 'slots'
+          ? query.sort
+          : undefined,
+      lat: query.lat !== undefined && query.lat !== '' ? Number(query.lat) : undefined,
+      lng: query.lng !== undefined && query.lng !== '' ? Number(query.lng) : undefined,
+      limit: query.limit !== undefined && query.limit !== '' ? Number(query.limit) : undefined,
+      offset: query.offset !== undefined && query.offset !== '' ? Number(query.offset) : undefined,
     });
 
     if (result.error || !result.data) {
       sendError(res, 400, {
         code: result.error?.code ?? 'DONOR_PUBLIC_EVENTS_FAILED',
         message: result.error?.message ?? 'Failed to load donor events.',
-        details: result.error?.details,
       });
       return;
     }
 
-    res.status(200).json({ success: true, data: result.data });
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    }
+
+    res.status(200).json({
+      success: true,
+      data: result.data.items,
+      pagination: result.data.pagination,
+    });
   } catch (error) {
+    console.error('[donor] listPublicDonorEventsController error:', error);
     sendError(res, 500, {
       code: 'DONOR_PUBLIC_EVENTS_ERROR',
       message: 'Unexpected error while loading donor events.',
-      details: error,
     });
   }
 }
@@ -292,22 +311,106 @@ export async function applyDonorToEventController(req: Request, res: Response): 
       return;
     }
 
-    const result = await donorService.applyToEventAsDonor(req.user.id, eventId);
+    const body = req.body ?? {};
+    const eligibility =
+      body.eligibility && typeof body.eligibility === 'object'
+        ? (body.eligibility as Record<string, unknown>)
+        : undefined;
+
+    const result = await donorService.applyToEventAsDonor(req.user.id, eventId, eligibility);
     if (result.error || !result.data) {
-      sendError(res, 400, {
+      const statusCode =
+        result.error?.code === 'EVENT_FULL'
+          ? 409
+          : result.error?.code === 'EVENT_NOT_FOUND'
+            ? 404
+            : 400;
+      sendError(res, statusCode, {
         code: result.error?.code ?? 'DONOR_EVENT_APPLY_FAILED',
         message: result.error?.message ?? 'Failed to apply donor to event.',
-        details: result.error?.details,
       });
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
   } catch (error) {
+    console.error('[donor] applyDonorToEventController error:', error);
     sendError(res, 500, {
       code: 'DONOR_EVENT_APPLY_ERROR',
       message: 'Unexpected error while applying donor to event.',
-      details: error,
+    });
+  }
+}
+
+export async function cancelDonorEventRegistrationController(req: Request, res: Response): Promise<void> {
+  try {
+    if (!req.user?.id || req.user.is_active === false) {
+      sendError(res, 401, {
+        code: 'UNAUTHORIZED',
+        message: 'Active donor account is required.',
+      });
+      return;
+    }
+
+    const eventId = req.params?.id ?? req.params?.eventId;
+    if (!eventId) {
+      sendError(res, 400, {
+        code: 'EVENT_ID_REQUIRED',
+        message: 'Event id is required.',
+      });
+      return;
+    }
+
+    const result = await donorService.cancelDonorEventRegistration(req.user.id, eventId);
+    if (result.error || !result.data) {
+      const statusCode =
+        result.error?.code === 'REGISTRATION_NOT_FOUND'
+          ? 404
+          : result.error?.code === 'REGISTRATION_CANNOT_CANCEL'
+            ? 409
+            : 400;
+      sendError(res, statusCode, {
+        code: result.error?.code ?? 'DONOR_EVENT_CANCEL_FAILED',
+        message: result.error?.message ?? 'Failed to cancel donor registration.',
+      });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: result.data });
+  } catch (error) {
+    console.error('[donor] cancelDonorEventRegistrationController error:', error);
+    sendError(res, 500, {
+      code: 'DONOR_EVENT_CANCEL_ERROR',
+      message: 'Unexpected error while cancelling donor registration.',
+    });
+  }
+}
+
+export async function listDonorRegistrationsController(req: Request, res: Response): Promise<void> {
+  try {
+    if (!req.user?.id || req.user.is_active === false) {
+      sendError(res, 401, {
+        code: 'UNAUTHORIZED',
+        message: 'Active donor account is required.',
+      });
+      return;
+    }
+
+    const result = await donorService.listDonorRegistrations(req.user.id);
+    if (result.error || !result.data) {
+      sendError(res, 400, {
+        code: result.error?.code ?? 'DONOR_REGISTRATIONS_FAILED',
+        message: result.error?.message ?? 'Failed to load donor registrations.',
+      });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: result.data });
+  } catch (error) {
+    console.error('[donor] listDonorRegistrationsController error:', error);
+    sendError(res, 500, {
+      code: 'DONOR_REGISTRATIONS_ERROR',
+      message: 'Unexpected error while loading donor registrations.',
     });
   }
 }

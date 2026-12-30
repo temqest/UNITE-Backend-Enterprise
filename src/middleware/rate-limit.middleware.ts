@@ -69,6 +69,14 @@ export const publicFormRateLimiter = rateLimit({
   handler: rateLimitErrorHandler,
 });
 
+export const publicReadRateLimiter = rateLimit({
+  windowMs: getEnvInt('PUBLIC_READ_RATE_LIMIT_WINDOW_MS', 60 * 1000),
+  max: getEnvInt('PUBLIC_READ_RATE_LIMIT_MAX', 60),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitErrorHandler,
+});
+
 export const notificationsReadRateLimiter = rateLimit({
   windowMs: getEnvInt('NOTIFICATIONS_READ_RATE_LIMIT_WINDOW_MS', 60 * 1000),
   max: getEnvInt('NOTIFICATIONS_READ_RATE_LIMIT_MAX', 60),
