@@ -51,30 +51,16 @@ export const requestLoggerMiddleware = pinoHttp({
     return `${req.method} ${req.url} failed with status ${res.statusCode}: ${err.message}`;
   },
 
-  // Sanitize sensitive headers and body fields (like passwords/tokens)
+  // Keep logs compact: never dump full request headers in normal request logs.
   serializers: {
-    req: (req) => {
-      // Create a copy of the request to manipulate
-      const _req = {
-        id: req.id,
-        method: req.method,
-        url: req.url,
-        query: req.query,
-        headers: { ...req.headers },
-        remoteAddress: req.remoteAddress,
-      };
-
-      // Redact sensitive headers
-      if (_req.headers.authorization) _req.headers.authorization = '[REDACTED]';
-      if (_req.headers.cookie) _req.headers.cookie = '[REDACTED]';
-
-      return _req;
-    },
-    res: (res) => {
-      return {
-        statusCode: res.statusCode,
-      };
-    },
+    req: (req) => ({
+      id: req.id,
+      method: req.method,
+      url: req.url,
+    }),
+    res: (res) => ({
+      statusCode: res.statusCode,
+    }),
     err: (pinoHttp as any).stdSerializers.err,
   },
 });

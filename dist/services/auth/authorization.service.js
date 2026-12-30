@@ -4,6 +4,7 @@ exports.clearAuthzCache = clearAuthzCache;
 exports.getFallbackPermissions = getFallbackPermissions;
 exports.resolveUserAuthorization = resolveUserAuthorization;
 exports.hasPermission = hasPermission;
+const database_config_1 = require("../../config/database.config");
 const supabase_client_1 = require("../../lib/supabase/supabase.client");
 const rbac_constants_1 = require("./rbac.constants");
 const authzCache = new Map();
@@ -57,6 +58,12 @@ async function resolveUserAuthorization(user) {
     const cached = authzCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
         return cached.data;
+    }
+    if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+        return cacheAndReturn(cacheKey, {
+            role: canonicalRole,
+            permissions: getFallbackPermissions(user),
+        });
     }
     try {
         const assignmentsQuery = supabase_client_1.supabaseServer

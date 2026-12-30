@@ -45,6 +45,34 @@ export async function meController(req: Request, res: Response): Promise<void> {
       return;
     }
 
+    const { getDatabaseConfig } = require('../../../../config/database.config');
+    const dbConfig = getDatabaseConfig();
+    if (dbConfig.authProvider === 'local_jwt' || dbConfig.provider === 'aws_postgres') {
+      const { LocalAuthService } = require('../../../../services/auth/local-auth.service');
+      const localAuth = new LocalAuthService();
+      const resolved = await localAuth.getUserFromAccessToken(accessToken);
+      if (!resolved) {
+        sendError(res, 401, {
+          code: 'UNAUTHORIZED',
+          message: 'Session is no longer valid.',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: {
+          user: resolved.user,
+          organization: resolved.organization,
+          accessToken,
+          redirectTo: String(resolved.user.role?.type ?? '').toLowerCase() === 'donor'
+            ? '/donor/dashboard'
+            : '/dashboard',
+        },
+      });
+      return;
+    }
+
     const session = await validateSession(accessToken);
     if (!session.isValid || !session.user) {
       sendError(res, 401, {

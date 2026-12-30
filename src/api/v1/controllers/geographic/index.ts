@@ -7,6 +7,8 @@ export {
   getProvincesByRegionController,
   searchLocationController,
   getLocationHierarchyController,
+  listGeographicOptionsController,
+  getGeographicBoundariesController,
 } from './province.controller';
 
 export {

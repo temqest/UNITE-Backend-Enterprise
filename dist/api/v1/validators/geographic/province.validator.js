@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.hierarchyQuerySchema = exports.locationSearchQuerySchema = exports.provincesByRegionParamSchema = exports.provinceUpdateSchema = exports.provinceCreateSchema = exports.provinceListQuerySchema = exports.provinceIdParamSchema = void 0;
+exports.boundariesQuerySchema = exports.coverageOptionsQuerySchema = exports.hierarchyQuerySchema = exports.locationSearchQuerySchema = exports.provincesByRegionParamSchema = exports.provinceUpdateSchema = exports.provinceCreateSchema = exports.provinceListQuerySchema = exports.provinceIdParamSchema = void 0;
 const zod_1 = require("zod");
 exports.provinceIdParamSchema = zod_1.z.object({
     id: zod_1.z.string().uuid({ message: 'id must be a valid UUID' }),
@@ -32,4 +32,17 @@ exports.locationSearchQuerySchema = zod_1.z.object({
 });
 exports.hierarchyQuerySchema = zod_1.z.object({
     province_id: zod_1.z.string().uuid().optional(),
+});
+exports.coverageOptionsQuerySchema = zod_1.z.object({
+    region: zod_1.z.string().trim().min(1).max(120).optional(),
+    province: zod_1.z.string().trim().min(1).max(120).optional(),
+    search: zod_1.z.string().trim().min(1).max(120).optional(),
+});
+exports.boundariesQuerySchema = zod_1.z.object({
+    province: zod_1.z.string().trim().min(1).max(120).optional(),
+    search: zod_1.z.string().trim().min(1).max(120).optional(),
+    include_geometry: zod_1.z
+        .enum(['true', 'false'])
+        .optional()
+        .transform((val) => val !== 'false'),
 });

@@ -15,11 +15,13 @@ exports.getUserFromRequest = getUserFromRequest;
 const supabase_js_1 = require("@supabase/supabase-js");
 const supabase_client_1 = require("../../lib/supabase/supabase.client");
 const auth_types_1 = require("./auth.types");
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_ANON_KEY;
-const supabase = (0, supabase_js_1.createClient)(supabaseUrl, supabaseKey);
+const supabaseUrl = process.env.SUPABASE_URL?.trim();
+const supabaseKey = (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY)?.trim();
+const supabase = supabaseUrl && supabaseKey
+    ? (0, supabase_js_1.createClient)(supabaseUrl, supabaseKey)
+    : null;
 function createTokenScopedClient(accessToken) {
-    if (!accessToken) {
+    if (!accessToken || !supabaseUrl || !supabaseKey) {
         return supabase;
     }
     return (0, supabase_js_1.createClient)(supabaseUrl, supabaseKey, {

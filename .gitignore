@@ -5,3 +5,4 @@ unite-frontend-enterprise-prototype/
 server-deployment/
 temp_maps/
 unite_mobile/
+.env.backup

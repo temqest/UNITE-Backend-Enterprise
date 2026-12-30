@@ -1,7 +1,9 @@
-import { z } from 'zod';
 import { EventService } from '../../../../services/events/event.service';
 import type { EventActorContext } from '../../../../services/events/event.types';
+import { getDatabaseConfig } from '../../../../config/database.config';
+import { createEventsRepository } from '../../../../repositories/factory';
 import { supabaseServer } from '../../../../lib/supabase/supabase.client';
+import { cancelEventBodySchema } from '../../validators/events/events.validator';
 
 interface UserRole {
   type?: string;
@@ -28,30 +30,12 @@ interface Response {
 }
 
 const eventService = new EventService(supabaseServer);
+const eventsPgRepo = createEventsRepository();
 
-const cancelValidator = {
-  validate: (payload: unknown) =>
-    z
-      .object({
-        notes: z.string().optional().nullable(),
-      })
-      .safeParse(payload),
-};
-
-function sendError(
-  res: Response,
-  statusCode: number,
-  code: string,
-  message: string,
-  details?: unknown
-): void {
+function sendError(res: Response, statusCode: number, code: string, message: string, details?: unknown): void {
   res.status(statusCode).json({
     success: false,
-    error: {
-      code,
-      message,
-      details,
-    },
+    error: { code, message, ...(details !== undefined ? { details } : {}) },
   });
 }
 
@@ -73,7 +57,6 @@ function requireAuthedOrgUser(req: Request, res: Response): AuthenticatedUser | 
     sendError(res, 401, 'UNAUTHORIZED', 'Active authenticated organization user required.');
     return null;
   }
-
   return req.user;
 }
 
@@ -113,26 +96,30 @@ export async function cancelEventController(req: Request, res: Response): Promis
       return;
     }
 
-    const parsed = cancelValidator.validate(req.body ?? {});
+    const parsed = cancelEventBodySchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       sendError(res, 400, 'VALIDATION_ERROR', 'Invalid cancel payload.', parsed.error.issues);
       return;
     }
 
-    const result = await eventService.cancelPublishedEvent(toActor(user), eventId, parsed.data.notes ?? undefined);
+    const actor = toActor(user);
+    const result =
+      getDatabaseConfig().provider === 'aws_postgres'
+        ? await eventsPgRepo.setEventStatus(actor, eventId, {
+            status: 'cancelled',
+            notes: parsed.data.notes ?? null,
+          })
+        : await eventService.cancelPublishedEvent(actor, eventId, parsed.data.notes ?? undefined);
+
     if (result.error || !result.data) {
-      sendError(
-        res,
-        400,
-        result.error?.code ?? 'EVENT_CANCEL_FAILED',
-        result.error?.message ?? 'Failed to cancel event.',
-        result.error?.details
-      );
+      const code = result.error?.code ?? 'EVENT_CANCEL_FAILED';
+      const status = code === 'PERMISSION_DENIED' ? 403 : code === 'EVENT_NOT_FOUND' ? 404 : 400;
+      sendError(res, status, code, result.error?.message ?? 'Failed to cancel event.');
       return;
     }
 
     res.status(200).json({ success: true, data: result.data });
-  } catch (error) {
-    sendError(res, 500, 'EVENT_CANCEL_ERROR', 'Unexpected error while cancelling event.', error);
+  } catch {
+    sendError(res, 500, 'EVENT_CANCEL_ERROR', 'Unexpected error while cancelling event.');
   }
 }

@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { getDatabaseConfig } from '../../../../config/database.config';
 import { loginWithEmailPassword } from '../../../../services/auth';
 import {
   getRequestSessionMetadata,
@@ -6,6 +7,7 @@ import {
   stripRefreshToken,
   tryCreateAppRefreshSession,
 } from '../../../../services/auth/http-session.service';
+import { LocalAuthService } from '../../../../services/auth/local-auth.service';
 import { validateLogin } from '../../validators/auth';
 
 interface ApiError {
@@ -26,6 +28,32 @@ export async function loginController(req: Request, res: Response): Promise<void
         code: 'VALIDATION_ERROR',
         message: 'Invalid login payload.',
         details: validation.error.issues,
+      });
+      return;
+    }
+
+    const dbConfig = getDatabaseConfig();
+    if (dbConfig.authProvider === 'local_jwt' || dbConfig.provider === 'aws_postgres') {
+      const localAuth = new LocalAuthService();
+      const meta = getRequestSessionMetadata(req);
+      const localRes = await localAuth.login(validation.data, {
+        userAgent: meta.userAgent,
+        ipAddress: meta.ipAddress,
+      });
+
+      if (localRes.error || !localRes.data) {
+        sendError(res, localRes.error?.statusCode ?? 401, {
+          code: localRes.error?.code ?? 'INVALID_CREDENTIALS',
+          message: localRes.error?.message ?? 'Invalid email or password.',
+        });
+        return;
+      }
+
+      setRefreshCookie(res, localRes.data.refreshToken);
+      const { refreshToken: _rt, ...publicSession } = localRes.data;
+      res.status(200).json({
+        success: true,
+        data: publicSession,
       });
       return;
     }
@@ -60,7 +88,7 @@ export async function loginController(req: Request, res: Response): Promise<void
     sendError(res, 401, {
       code: authError.code ?? 'LOGIN_FAILED',
       message: authError.message ?? 'Failed to login.',
-      details: authError.details,
+      details: process.env.NODE_ENV === 'production' ? undefined : authError.details,
     });
   }
 }

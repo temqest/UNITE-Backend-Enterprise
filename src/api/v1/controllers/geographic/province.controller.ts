@@ -382,3 +382,70 @@ export async function getLocationHierarchyController(req: Request, res: Response
     });
   }
 }
+
+export async function listGeographicOptionsController(req: Request, res: Response): Promise<void> {
+  try {
+    if (!isAuthorizedUser(req.user)) {
+      sendError(res, 401, {
+        code: 'UNAUTHORIZED',
+        message: 'Active authenticated user required.',
+      });
+      return;
+    }
+
+    const result = await geographicService.listCoverageOptions({
+      region: typeof req.query?.region === 'string' ? req.query.region : undefined,
+      province: typeof req.query?.province === 'string' ? req.query.province : undefined,
+      search: typeof req.query?.search === 'string' ? req.query.search : undefined,
+    });
+
+    if (result.error || !result.data) {
+      sendError(res, 500, {
+        code: result.error?.code ?? 'GEOGRAPHIC_OPTIONS_FAILED',
+        message: result.error?.message ?? 'Failed to fetch geographic coverage options.',
+      });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: result.data });
+  } catch {
+    sendError(res, 500, {
+      code: 'GEOGRAPHIC_OPTIONS_ERROR',
+      message: 'Unexpected error while fetching geographic coverage options.',
+    });
+  }
+}
+
+export async function getGeographicBoundariesController(req: Request, res: Response): Promise<void> {
+  try {
+    if (!isAuthorizedUser(req.user)) {
+      sendError(res, 401, {
+        code: 'UNAUTHORIZED',
+        message: 'Active authenticated user required.',
+      });
+      return;
+    }
+
+    const includeGeometry = req.query?.include_geometry !== false && req.query?.include_geometry !== 'false';
+    const result = await geographicService.getBoundariesFeatureCollection({
+      province: typeof req.query?.province === 'string' ? req.query.province : undefined,
+      search: typeof req.query?.search === 'string' ? req.query.search : undefined,
+      includeGeometry,
+    });
+
+    if (result.error || !result.data) {
+      sendError(res, 500, {
+        code: result.error?.code ?? 'GEOGRAPHIC_BOUNDARIES_FAILED',
+        message: result.error?.message ?? 'Failed to fetch geographic boundaries.',
+      });
+      return;
+    }
+
+    res.status(200).json({ success: true, data: result.data });
+  } catch {
+    sendError(res, 500, {
+      code: 'GEOGRAPHIC_BOUNDARIES_ERROR',
+      message: 'Unexpected error while fetching geographic boundaries.',
+    });
+  }
+}

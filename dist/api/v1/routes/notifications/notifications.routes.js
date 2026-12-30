@@ -50,5 +50,6 @@ const paramsValidator = {
 };
 notificationsRouter.get('/', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, rate_limit_middleware_1.notificationsReadRateLimiter, (0, validate_middleware_1.validateMiddleware)(queryValidator, 'query'), (0, async_handler_1.asyncHandler)(notification_controller_1.getNotificationsController));
 notificationsRouter.get('/unread', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, rate_limit_middleware_1.notificationsReadRateLimiter, (0, async_handler_1.asyncHandler)(notification_controller_1.getUnreadCountController));
+notificationsRouter.patch('/read-all', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, rate_limit_middleware_1.notificationsWriteRateLimiter, (0, async_handler_1.asyncHandler)(notification_controller_1.markAllNotificationsReadController));
 notificationsRouter.patch('/:id/read', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, rate_limit_middleware_1.notificationsWriteRateLimiter, (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(notification_controller_1.markNotificationReadController));
 exports.default = notificationsRouter;

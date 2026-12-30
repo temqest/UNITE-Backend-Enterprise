@@ -1,15 +1,21 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ActivityLogService = void 0;
-const supabase_client_1 = require("../../lib/supabase/supabase.client");
+const factory_1 = require("../../repositories/factory");
+let customRepositoryOverride = null;
 class ActivityLogService {
+    static setRepositoryOverride(repo) {
+        customRepositoryOverride = repo;
+    }
+    static getRepository() {
+        return customRepositoryOverride ?? (0, factory_1.createActivityLogRepository)();
+    }
     /**
      * Records an activity log.
-     * This method uses fire-and-forget or fails silently so it doesn't break the main request flow.
+     * Uses fire-and-forget / safe catch so audit logging never breaks the main request flow.
      */
     static async recordActivityLog(input) {
         try {
-            // Remove undefined values to prevent insertion issues
             const cleanMetadata = input.metadata ? JSON.parse(JSON.stringify(input.metadata)) : {};
             const payload = {
                 org_id: input.orgId,
@@ -25,12 +31,16 @@ class ActivityLogService {
                 ip_address: input.ipAddress || null,
                 user_agent: input.userAgent || null,
             };
-            // We do not await this heavily or throw if it fails
-            supabase_client_1.supabaseServer.from('organization_activity_logs').insert(payload).then(({ error }) => {
-                if (error) {
-                    console.error('[ActivityLogService] Failed to record activity log asynchronously:', error.message);
-                }
-            });
+            const repo = ActivityLogService.getRepository();
+            const result = await repo.insert(payload);
+            if (!result.ok) {
+                const message = result.error instanceof Error
+                    ? result.error.message
+                    : typeof result.error === 'object' && result.error && 'message' in result.error
+                        ? String(result.error.message)
+                        : String(result.error ?? 'Unknown error');
+                console.error('[ActivityLogService] Failed to record activity log:', message);
+            }
         }
         catch (err) {
             console.error('[ActivityLogService] Exception in recordActivityLog:', err);
@@ -39,37 +49,27 @@ class ActivityLogService {
     static async queryLogs(filters) {
         const limit = filters.limit || 50;
         const page = filters.page || 1;
-        const offset = (page - 1) * limit;
-        let query = supabase_client_1.supabaseServer
-            .from('organization_activity_logs')
-            .select('*', { count: 'exact' })
-            .eq('org_id', filters.orgId);
-        if (filters.action) {
-            query = query.eq('action', filters.action);
-        }
-        if (filters.entityType) {
-            query = query.eq('entity_type', filters.entityType);
-        }
-        if (filters.actorUserId) {
-            query = query.eq('actor_user_id', filters.actorUserId);
-        }
-        if (filters.dateFrom) {
-            query = query.gte('created_at', filters.dateFrom);
-        }
-        if (filters.dateTo) {
-            query = query.lte('created_at', filters.dateTo);
-        }
-        query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
-        const { data, error, count } = await query;
-        if (error) {
-            throw error;
-        }
-        return {
-            logs: data || [],
-            total: count || 0,
+        const repo = ActivityLogService.getRepository();
+        const result = await repo.query({
+            orgId: filters.orgId,
+            action: filters.action,
+            entityType: filters.entityType,
+            actorUserId: filters.actorUserId,
+            dateFrom: filters.dateFrom,
+            dateTo: filters.dateTo,
+            search: filters.search,
             page,
             limit,
-            totalPages: count ? Math.ceil(count / limit) : 0,
+        });
+        if (result.error || !result.data) {
+            throw result.error ?? new Error('Failed to query activity logs.');
+        }
+        return {
+            logs: result.data.logs,
+            total: result.data.total,
+            page,
+            limit,
+            totalPages: result.data.total ? Math.ceil(result.data.total / limit) : 0,
         };
     }
 }

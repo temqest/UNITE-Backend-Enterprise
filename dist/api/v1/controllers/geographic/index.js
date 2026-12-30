@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.getMunicipalitiesByDistrictController = exports.deleteMunicipalityController = exports.updateMunicipalityController = exports.createMunicipalityController = exports.getMunicipalityController = exports.listMunicipalitiesController = exports.getDistrictsByProvinceController = exports.deleteDistrictController = exports.updateDistrictController = exports.createDistrictController = exports.getDistrictController = exports.listDistrictsController = exports.getLocationHierarchyController = exports.searchLocationController = exports.getProvincesByRegionController = exports.deleteProvinceController = exports.updateProvinceController = exports.createProvinceController = exports.getProvinceController = exports.listProvincesController = void 0;
+exports.getMunicipalitiesByDistrictController = exports.deleteMunicipalityController = exports.updateMunicipalityController = exports.createMunicipalityController = exports.getMunicipalityController = exports.listMunicipalitiesController = exports.getDistrictsByProvinceController = exports.deleteDistrictController = exports.updateDistrictController = exports.createDistrictController = exports.getDistrictController = exports.listDistrictsController = exports.getGeographicBoundariesController = exports.listGeographicOptionsController = exports.getLocationHierarchyController = exports.searchLocationController = exports.getProvincesByRegionController = exports.deleteProvinceController = exports.updateProvinceController = exports.createProvinceController = exports.getProvinceController = exports.listProvincesController = void 0;
 var province_controller_1 = require("./province.controller");
 Object.defineProperty(exports, "listProvincesController", { enumerable: true, get: function () { return province_controller_1.listProvincesController; } });
 Object.defineProperty(exports, "getProvinceController", { enumerable: true, get: function () { return province_controller_1.getProvinceController; } });
@@ -10,6 +10,8 @@ Object.defineProperty(exports, "deleteProvinceController", { enumerable: true, g
 Object.defineProperty(exports, "getProvincesByRegionController", { enumerable: true, get: function () { return province_controller_1.getProvincesByRegionController; } });
 Object.defineProperty(exports, "searchLocationController", { enumerable: true, get: function () { return province_controller_1.searchLocationController; } });
 Object.defineProperty(exports, "getLocationHierarchyController", { enumerable: true, get: function () { return province_controller_1.getLocationHierarchyController; } });
+Object.defineProperty(exports, "listGeographicOptionsController", { enumerable: true, get: function () { return province_controller_1.listGeographicOptionsController; } });
+Object.defineProperty(exports, "getGeographicBoundariesController", { enumerable: true, get: function () { return province_controller_1.getGeographicBoundariesController; } });
 var district_controller_1 = require("./district.controller");
 Object.defineProperty(exports, "listDistrictsController", { enumerable: true, get: function () { return district_controller_1.listDistrictsController; } });
 Object.defineProperty(exports, "getDistrictController", { enumerable: true, get: function () { return district_controller_1.getDistrictController; } });

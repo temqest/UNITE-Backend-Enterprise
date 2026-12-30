@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   getNotificationsController,
   getUnreadCountController,
+  markAllNotificationsReadController,
   markNotificationReadController,
 } from '../../controllers/notifications/notification.controller';
 import { authMiddleware } from '../../../../middelware/auth.middleware';
@@ -72,6 +73,14 @@ notificationsRouter.get(
   requireActiveUser,
   notificationsReadRateLimiter,
   asyncHandler(getUnreadCountController as any)
+);
+
+notificationsRouter.patch(
+  '/read-all',
+  authMiddleware,
+  requireActiveUser,
+  notificationsWriteRateLimiter,
+  asyncHandler(markAllNotificationsReadController as any)
 );
 
 notificationsRouter.patch(

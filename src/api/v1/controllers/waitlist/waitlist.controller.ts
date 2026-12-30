@@ -1,33 +1,50 @@
 import { Request, Response } from 'express';
-import { supabaseServer } from '../../../../lib/supabase/supabase.client';
+import { createWaitlistRepository } from '../../../../repositories/factory';
 import { WaitlistService } from '../../../../services/waitlist/waitlist.service';
 
-const waitlistService = new WaitlistService(supabaseServer);
-
-const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+let waitlistServiceInstance: WaitlistService | null = null;
+function getWaitlistService(): WaitlistService {
+  if (!waitlistServiceInstance) {
+    waitlistServiceInstance = new WaitlistService(createWaitlistRepository());
+  }
+  return waitlistServiceInstance;
+}
 
 export async function joinWaitlistController(req: Request, res: Response): Promise<void> {
   try {
-    const { email } = req.body;
+    const body = (req.body ?? {}) as { email?: string; source?: string };
+    const email = typeof body.email === 'string' ? body.email : '';
+    const source = typeof body.source === 'string' ? body.source : undefined;
 
-    if (!email || typeof email !== 'string' || !emailRegex.test(email)) {
-      res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'A valid email address is required.' } });
+    const result = await getWaitlistService().addToWaitlist({ email, source });
+
+    if (result.error || !result.data) {
+      res.status(500).json({
+        success: false,
+        error: {
+          code: result.error?.code ?? 'INTERNAL_ERROR',
+          message: result.error?.message ?? 'An unexpected error occurred.',
+        },
+      });
       return;
     }
 
-    const result = await waitlistService.addToWaitlist({ email });
-
-    if (result.error) {
-      if (result.error.code === 'ALREADY_ON_WAITLIST') {
-        res.status(409).json({ success: false, error: result.error });
-        return;
-      }
-      res.status(500).json({ success: false, error: result.error });
-      return;
-    }
-
-    res.status(201).json({ success: true, data: result.data });
+    const statusCode = result.data.alreadyRegistered ? 200 : 201;
+    res.status(statusCode).json({
+      success: true,
+      data: {
+        status: result.data.status,
+      },
+      message: "You're on the list! We'll be in touch soon.",
+    });
   } catch (error) {
-    res.status(500).json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred' } });
+    console.error('[waitlist] Controller error:', error);
+    res.status(500).json({
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'An unexpected error occurred.',
+      },
+    });
   }
 }

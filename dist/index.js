@@ -39,8 +39,8 @@ app.use(cors({
 app.set('trust proxy', 1);
 
 app.disable('x-powered-by');
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
 const SLOW_REQUEST_THRESHOLD_MS = Number(process.env.SLOW_REQUEST_THRESHOLD_MS) || 1000;
 
@@ -130,8 +130,11 @@ app.get('/health', (_req, res) => {
 });
 
 app.use((err, _req, res, _next) => {
-	const message = err instanceof Error ? err.message : 'Internal server error';
-	const details = process.env.NODE_ENV === 'production' ? undefined : err;
+	const statusCode = err.statusCode || err.status || 500;
+	const isProduction = process.env.NODE_ENV === 'production';
+	const rawMessage = err instanceof Error ? err.message : 'Internal server error';
+	const message = isProduction && statusCode >= 500 ? 'Internal server error' : rawMessage;
+	const details = isProduction ? undefined : err;
 
 	if (errorLogger) {
 		errorLogger.error({ err, req: _req }, 'Unhandled application error');
@@ -139,11 +142,10 @@ app.use((err, _req, res, _next) => {
 		console.error(err);
 	}
 
-	const statusCode = err.statusCode || 500;
 	res.status(statusCode).json({
 		success: false,
 		error: {
-			code: err.code || 'INTERNAL_SERVER_ERROR',
+			code: err.code || (statusCode === 413 ? 'PAYLOAD_TOO_LARGE' : 'INTERNAL_SERVER_ERROR'),
 			message,
 			details,
 		},

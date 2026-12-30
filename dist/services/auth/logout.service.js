@@ -9,9 +9,11 @@ exports.logoutAllDevices = logoutAllDevices;
 exports.clearLocalSession = clearLocalSession;
 const supabase_js_1 = require("@supabase/supabase-js");
 const auth_types_1 = require("./auth.types");
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_ANON_KEY;
-const supabase = (0, supabase_js_1.createClient)(supabaseUrl, supabaseKey);
+const supabaseUrl = process.env.SUPABASE_URL?.trim();
+const supabaseKey = (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY)?.trim();
+const supabase = supabaseUrl && supabaseKey
+    ? (0, supabase_js_1.createClient)(supabaseUrl, supabaseKey)
+    : null;
 /**
  * Logout the current user
  */
