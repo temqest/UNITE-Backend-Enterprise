@@ -1,7 +1,7 @@
 const http = require('http');
 const app = require('./index');
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT) || 6900;
 const NODE_ENV = process.env.NODE_ENV || 'development';
 
 const server = http.createServer(app);

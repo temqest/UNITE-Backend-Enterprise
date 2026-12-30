@@ -40,3 +40,18 @@ export const locationSearchQuerySchema = z.object({
 export const hierarchyQuerySchema = z.object({
   province_id: z.string().uuid().optional(),
 });
+
+export const coverageOptionsQuerySchema = z.object({
+  region: z.string().trim().min(1).max(120).optional(),
+  province: z.string().trim().min(1).max(120).optional(),
+  search: z.string().trim().min(1).max(120).optional(),
+});
+
+export const boundariesQuerySchema = z.object({
+  province: z.string().trim().min(1).max(120).optional(),
+  search: z.string().trim().min(1).max(120).optional(),
+  include_geometry: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((val) => val !== 'false'),
+});

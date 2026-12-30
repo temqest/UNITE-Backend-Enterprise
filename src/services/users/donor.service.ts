@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { sendVerificationCode } from '../auth/send-verification-code.service';
@@ -103,7 +104,10 @@ interface PublicDonorEvent {
   event_date: string;
   start_time: string;
   end_time: string;
+  venue_name: string;
   address: string;
+  description: string;
+  hosting_organization: string;
   is_public: boolean;
   allow_donor_signup: boolean;
   target_bags: number;
@@ -114,6 +118,132 @@ interface PublicDonorEvent {
   longitude: number | null;
   map_location_label: string | null;
   map_address: string | null;
+  priority_blood_types: BloodType[];
+  distance_km: number | null;
+}
+
+export interface DonorEligibilityInput {
+  ageValid?: boolean;
+  age_valid?: boolean;
+  weightKg?: number;
+  weight_kg?: number;
+  lastDonationDate?: string | null;
+  last_donation_date?: string | null;
+  feelingWell?: boolean;
+  feeling_well?: boolean;
+  noRecentIllness?: boolean;
+  no_recent_illness?: boolean;
+  noRecentTattooOrSurgery?: boolean;
+  no_recent_tattoo_or_surgery?: boolean;
+  advisoryAcknowledged?: boolean;
+  advisory_acknowledged?: boolean;
+}
+
+export interface DonorRegistrationView {
+  id: string;
+  event_id: string;
+  check_in_code: string | null;
+  registered_at: string;
+  status: 'confirmed' | 'cancelled';
+  eligibility_summary: {
+    cleared: boolean;
+    advisory_note?: string;
+    weight_kg: number | null;
+  };
+  drive_snapshot: {
+    title: string;
+    event_date: string;
+    start_time: string;
+    end_time: string;
+    venue_name: string;
+    address: string;
+    city: string;
+    province: string;
+    hosting_organization: string;
+  };
+}
+
+function generateCheckInCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return `UNITE-${out.slice(0, 4)}-${out.slice(4, 8)}`;
+}
+
+function haversineDistanceKm(
+  a: { lat: number; lng: number },
+  b: { lat: number; lng: number }
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)) * 10) / 10;
+}
+
+function buildEligibilitySnapshot(
+  input: DonorEligibilityInput | undefined,
+  eventDateIso: string
+): Record<string, unknown> | null {
+  if (!input) {
+    return null;
+  }
+
+  const ageValid = input.ageValid ?? input.age_valid ?? true;
+  const weightKg = input.weightKg ?? input.weight_kg ?? null;
+  const lastDonationDate = input.lastDonationDate ?? input.last_donation_date ?? null;
+  const feelingWell = input.feelingWell ?? input.feeling_well ?? true;
+  const noRecentIllness = input.noRecentIllness ?? input.no_recent_illness ?? true;
+  const noRecentTattooOrSurgery =
+    input.noRecentTattooOrSurgery ?? input.no_recent_tattoo_or_surgery ?? true;
+  const advisoryAcknowledged =
+    input.advisoryAcknowledged ?? input.advisory_acknowledged ?? false;
+
+  const advisories: string[] = [];
+  if (!ageValid) {
+    advisories.push('Age outside standard 18-65 voluntary donor range.');
+  }
+  if (typeof weightKg === 'number' && weightKg < 50) {
+    advisories.push('Body weight below 50 kg whole-blood minimum.');
+  }
+  if (lastDonationDate && eventDateIso) {
+    const lastMs = Date.parse(`${lastDonationDate}T00:00:00Z`);
+    const eventMs = Date.parse(`${eventDateIso}T00:00:00Z`);
+    if (Number.isFinite(lastMs) && Number.isFinite(eventMs)) {
+      const daysDiff = Math.floor((eventMs - lastMs) / (1000 * 60 * 60 * 24));
+      if (daysDiff < 90) {
+        advisories.push(`Within 90-day whole-blood recovery interval (${Math.max(0, 90 - daysDiff)} days remaining).`);
+      }
+    }
+  }
+  if (!feelingWell || !noRecentIllness) {
+    advisories.push('Recent illness or fatigue reported; requires on-site screening.');
+  }
+  if (!noRecentTattooOrSurgery) {
+    advisories.push('Recent tattoo, piercing, or surgery requires medical officer clearance.');
+  }
+
+  const cleared = advisories.length === 0;
+  return {
+    age_valid: ageValid,
+    weight_kg: weightKg,
+    last_donation_date: lastDonationDate,
+    feeling_well: feelingWell,
+    no_recent_illness: noRecentIllness,
+    no_recent_tattoo_or_surgery: noRecentTattooOrSurgery,
+    advisory_acknowledged: cleared ? false : advisoryAcknowledged,
+    cleared,
+    advisory_note: advisories.length > 0 ? advisories.join(' ') : undefined,
+    checked_at: new Date().toISOString(),
+  };
 }
 
 const DonorSignupSchema = z.object({
@@ -886,32 +1016,42 @@ export class DonorService {
   }
 
   async listPublicEvents(params: {
+    search?: string;
     from_date?: string;
     to_date?: string;
     type?: string;
     province?: string;
     city?: string;
+    availability?: 'all' | 'open' | 'limited';
+    sort?: 'nearest' | 'soonest' | 'slots';
+    lat?: number;
+    lng?: number;
     limit?: number;
     offset?: number;
-  }): Promise<ServiceResult<PublicDonorEvent[]>> {
+  }): Promise<
+    ServiceResult<{
+      items: PublicDonorEvent[];
+      pagination: { total: number; limit: number; offset: number; has_more: boolean };
+    }>
+  > {
     const eventsTable = this.supabase.from('events') as any;
     const participantsTable = this.supabase.from('event_participants') as any;
 
     const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
     const offset = Math.max(params.offset ?? 0, 0);
+    const effectiveFromDate = params.from_date ?? new Date().toISOString().slice(0, 10);
 
     let query = eventsTable
-      .select('id, title, type, event_date, start_time, end_time, address, is_public, visibility, setup_status, extra_data, latitude, longitude, map_location_label, map_address')
+      .select(
+        'id, title, type, event_date, start_time, end_time, address, description, hosting_organization, is_public, visibility, setup_status, extra_data, latitude, longitude, map_location_label, map_address'
+      )
       .eq('status', 'published')
       .eq('setup_status', 'complete')
       .or('visibility.eq.public,is_public.eq.true')
+      .gte('event_date', effectiveFromDate)
       .order('event_date', { ascending: true })
-      .order('start_time', { ascending: true })
-      .range(offset, offset + limit - 1);
+      .order('start_time', { ascending: true });
 
-    if (params.from_date) {
-      query = query.gte('event_date', params.from_date);
-    }
     if (params.to_date) {
       query = query.lte('event_date', params.to_date);
     }
@@ -927,8 +1067,9 @@ export class DonorService {
       };
     }
 
-    let rows = ((data ?? []) as Array<Record<string, unknown>>)
-      .filter((event) => isAllowedDonorEvent(event));
+    let rows = ((data ?? []) as Array<Record<string, unknown>>).filter((event) =>
+      isAllowedDonorEvent(event)
+    );
 
     if (params.province) {
       const q = params.province.trim().toLowerCase();
@@ -938,23 +1079,51 @@ export class DonorService {
     if (params.city) {
       const q = params.city.trim().toLowerCase();
       rows = rows.filter((event) => {
-        const city = extraString(event.extra_data, 'city')
-          ?? extraString(event.extra_data, 'municipality')
-          ?? extraString(event.extra_data, 'location')
-          ?? '';
+        const city =
+          extraString(event.extra_data, 'city') ??
+          extraString(event.extra_data, 'municipality') ??
+          extraString(event.extra_data, 'location') ??
+          '';
         return city.toLowerCase() === q;
       });
     }
 
+    if (params.search && params.search.trim().length > 0) {
+      const q = params.search.trim().toLowerCase();
+      rows = rows.filter((event) => {
+        const haystack = [
+          String(event.title ?? ''),
+          String(event.address ?? ''),
+          String(event.description ?? ''),
+          String(event.hosting_organization ?? ''),
+          String(event.map_location_label ?? ''),
+          extraString(event.extra_data, 'city') ?? '',
+          extraString(event.extra_data, 'municipality') ?? '',
+          extraString(event.extra_data, 'province') ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(q);
+      });
+    }
+
     const eventIds = rows.map((row) => String(row.id));
-    const participantRows = eventIds.length > 0
-      ? await participantsTable.select('event_id').in('event_id', eventIds)
-      : { data: [] as Array<{ event_id: string }>, error: null as unknown };
+    const participantRows =
+      eventIds.length > 0
+        ? await participantsTable
+            .select('event_id, status')
+            .in('event_id', eventIds)
+            .neq('status', 'cancelled')
+        : { data: [] as Array<{ event_id: string; status?: string }>, error: null as unknown };
 
     if (participantRows.error) {
       return {
         data: null,
-        error: toServiceError('PUBLIC_DONOR_EVENTS_PARTICIPANTS_FAILED', 'Failed to compute participant counts.', participantRows.error),
+        error: toServiceError(
+          'PUBLIC_DONOR_EVENTS_PARTICIPANTS_FAILED',
+          'Failed to compute participant counts.',
+          participantRows.error
+        ),
       };
     }
 
@@ -963,10 +1132,30 @@ export class DonorService {
       participantsByEvent.set(row.event_id, (participantsByEvent.get(row.event_id) ?? 0) + 1);
     }
 
-    const mapped: PublicDonorEvent[] = rows.map((event) => {
+    const hasRefCoords =
+      typeof params.lat === 'number' &&
+      Number.isFinite(params.lat) &&
+      typeof params.lng === 'number' &&
+      Number.isFinite(params.lng);
+
+    let mapped: PublicDonorEvent[] = rows.map((event) => {
       const extra = event.extra_data;
       const maxSpots = extraNumber(extra, 'max_participants') || extraNumber(extra, 'max_spots');
       const joined = participantsByEvent.get(String(event.id)) ?? 0;
+      const lat = typeof event.latitude === 'number' ? event.latitude : null;
+      const lng = typeof event.longitude === 'number' ? event.longitude : null;
+      const distanceKm =
+        hasRefCoords && lat !== null && lng !== null
+          ? haversineDistanceKm({ lat: params.lat as number, lng: params.lng as number }, { lat, lng })
+          : null;
+
+      const rawPriority =
+        extra && typeof extra === 'object' && Array.isArray((extra as Record<string, unknown>).priority_blood_types)
+          ? ((extra as Record<string, unknown>).priority_blood_types as unknown[]).filter(
+              (bt): bt is BloodType => typeof bt === 'string' && (BLOOD_TYPES as readonly string[]).includes(bt)
+            )
+          : [];
+
       return {
         id: String(event.id),
         title: String(event.title ?? 'Untitled Event'),
@@ -974,24 +1163,80 @@ export class DonorService {
         event_date: String(event.event_date ?? ''),
         start_time: String(event.start_time ?? ''),
         end_time: String(event.end_time ?? ''),
+        venue_name:
+          (typeof event.map_location_label === 'string' && event.map_location_label.trim()) ||
+          extraString(extra, 'venue_name') ||
+          String(event.address ?? 'Designated Blood Drive Venue'),
         address: String(event.address ?? ''),
+        description: String(event.description ?? ''),
+        hosting_organization:
+          (typeof event.hosting_organization === 'string' && event.hosting_organization.trim()) ||
+          extraString(extra, 'hosting_organization') ||
+          'UNITE Partner Blood Center',
         is_public: event.is_public === true,
         allow_donor_signup: isAllowedDonorEvent(event),
         target_bags: extraNumber(extra, 'target_donation'),
         province: extraString(extra, 'province'),
-        city: extraString(extra, 'city') ?? extraString(extra, 'municipality') ?? extraString(extra, 'location'),
+        city:
+          extraString(extra, 'city') ??
+          extraString(extra, 'municipality') ??
+          extraString(extra, 'location'),
         spots_left: maxSpots > 0 ? Math.max(0, maxSpots - joined) : null,
-        latitude: typeof event.latitude === 'number' ? event.latitude : null,
-        longitude: typeof event.longitude === 'number' ? event.longitude : null,
+        latitude: lat,
+        longitude: lng,
         map_location_label: typeof event.map_location_label === 'string' ? event.map_location_label : null,
         map_address: typeof event.map_address === 'string' ? event.map_address : null,
+        priority_blood_types: rawPriority,
+        distance_km: distanceKm,
       };
     });
 
-    return { data: mapped, error: null };
+    if (params.availability === 'open') {
+      mapped = mapped.filter((e) => e.allow_donor_signup && (e.spots_left === null || e.spots_left > 0));
+    } else if (params.availability === 'limited') {
+      mapped = mapped.filter(
+        (e) => e.allow_donor_signup && e.spots_left !== null && e.spots_left > 0 && e.spots_left <= 5
+      );
+    }
+
+    const sortMode = params.sort ?? 'soonest';
+    mapped.sort((a, b) => {
+      if (sortMode === 'nearest' && hasRefCoords) {
+        const da = a.distance_km ?? Number.POSITIVE_INFINITY;
+        const db = b.distance_km ?? Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+        return a.event_date.localeCompare(b.event_date);
+      }
+      if (sortMode === 'slots') {
+        const sa = a.spots_left ?? Number.MAX_SAFE_INTEGER;
+        const sb = b.spots_left ?? Number.MAX_SAFE_INTEGER;
+        if (sa !== sb) return sb - sa;
+      }
+      return a.event_date.localeCompare(b.event_date);
+    });
+
+    const total = mapped.length;
+    const paged = mapped.slice(offset, offset + limit);
+
+    return {
+      data: {
+        items: paged,
+        pagination: {
+          total,
+          limit,
+          offset,
+          has_more: offset + paged.length < total,
+        },
+      },
+      error: null,
+    };
   }
 
-  async applyToEventAsDonor(userId: string, eventId: string): Promise<ServiceResult<Record<string, unknown>>> {
+  async applyToEventAsDonor(
+    userId: string,
+    eventId: string,
+    eligibilityInput?: DonorEligibilityInput
+  ): Promise<ServiceResult<Record<string, unknown>>> {
     const usersTable = this.supabase.from('users') as any;
     const eventsTable = this.supabase.from('events') as any;
     const participantsTable = this.supabase.from('event_participants') as any;
@@ -1021,7 +1266,7 @@ export class DonorService {
     }
 
     const { data: eventRow, error: eventError } = await eventsTable
-      .select('id, org_id, status, is_public, visibility, extra_data')
+      .select('id, org_id, title, event_date, start_time, end_time, address, hosting_organization, map_location_label, status, is_public, visibility, extra_data')
       .eq('setup_status', 'complete')
       .eq('id', eventId)
       .single();
@@ -1040,6 +1285,14 @@ export class DonorService {
       };
     }
 
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (String(eventRow.event_date ?? '') < todayIso) {
+      return {
+        data: null,
+        error: toServiceError('EVENT_ALREADY_PASSED', 'Registration is closed for past blood drives.'),
+      };
+    }
+
     if (!isAllowedDonorEvent(eventRow)) {
       return {
         data: null,
@@ -1054,8 +1307,63 @@ export class DonorService {
       .eq('participant_donor_id', userId)
       .maybeSingle();
 
-    if (existing) {
+    if (existing && String(existing.status) !== 'cancelled') {
       return { data: existing as Record<string, unknown>, error: null };
+    }
+
+    // Enforce event capacity (counting only active non-cancelled participants)
+    const maxSpots =
+      extraNumber(eventRow.extra_data, 'max_participants') ||
+      extraNumber(eventRow.extra_data, 'max_spots');
+
+    if (maxSpots > 0) {
+      const { count: activeCount, error: countError } = await participantsTable
+        .select('id', { count: 'exact', head: true })
+        .eq('event_id', eventId)
+        .neq('status', 'cancelled');
+
+      if (countError) {
+        return {
+          data: null,
+          error: toServiceError('EVENT_CAPACITY_CHECK_FAILED', 'Unable to verify slot availability.'),
+        };
+      }
+
+      if ((activeCount ?? 0) >= maxSpots) {
+        return {
+          data: null,
+          error: toServiceError('EVENT_FULL', 'This blood drive has reached full donor capacity.'),
+        };
+      }
+    }
+
+    const eligibilitySnapshot = buildEligibilitySnapshot(
+      eligibilityInput,
+      String(eventRow.event_date ?? '')
+    );
+    const checkInCode = generateCheckInCode();
+
+    if (existing && String(existing.status) === 'cancelled') {
+      const { data: reactivated, error: reactivateError } = await participantsTable
+        .update({
+          status: 'confirmed',
+          cancelled_at: null,
+          confirmed_at: new Date().toISOString(),
+          check_in_code: checkInCode,
+          eligibility_snapshot: eligibilitySnapshot,
+        })
+        .eq('id', existing.id)
+        .select('*')
+        .single();
+
+      if (reactivateError || !reactivated) {
+        return {
+          data: null,
+          error: toServiceError('DONOR_EVENT_APPLY_FAILED', 'Failed to re-register for this event.'),
+        };
+      }
+
+      return { data: reactivated as Record<string, unknown>, error: null };
     }
 
     const { data: inserted, error: insertError } = await participantsTable
@@ -1065,7 +1373,10 @@ export class DonorService {
         participant_type: 'donor',
         participant_user_id: null,
         participant_donor_id: userId,
-        status: 'applied',
+        status: 'confirmed',
+        confirmed_at: new Date().toISOString(),
+        check_in_code: checkInCode,
+        eligibility_snapshot: eligibilitySnapshot,
       })
       .select('*')
       .single();
@@ -1073,10 +1384,156 @@ export class DonorService {
     if (insertError || !inserted) {
       return {
         data: null,
-        error: toServiceError('DONOR_EVENT_APPLY_FAILED', 'Failed to sign up donor to this event.', insertError),
+        error: toServiceError('DONOR_EVENT_APPLY_FAILED', 'Failed to sign up donor to this event.'),
       };
     }
 
     return { data: inserted as Record<string, unknown>, error: null };
+  }
+
+  async cancelDonorEventRegistration(
+    userId: string,
+    eventId: string
+  ): Promise<ServiceResult<{ event_id: string; status: 'cancelled'; cancelled_at: string }>> {
+    const participantsTable = this.supabase.from('event_participants') as any;
+
+    const { data: existing, error: fetchError } = await participantsTable
+      .select('id, status')
+      .eq('event_id', eventId)
+      .eq('participant_type', 'donor')
+      .eq('participant_donor_id', userId)
+      .maybeSingle();
+
+    if (fetchError) {
+      return {
+        data: null,
+        error: toServiceError('DONOR_CANCEL_FETCH_FAILED', 'Failed to locate registration.'),
+      };
+    }
+
+    if (!existing) {
+      return {
+        data: null,
+        error: toServiceError('REGISTRATION_NOT_FOUND', 'No registration found for this blood drive.'),
+      };
+    }
+
+    if (['donated', 'participated'].includes(String(existing.status))) {
+      return {
+        data: null,
+        error: toServiceError(
+          'REGISTRATION_CANNOT_CANCEL',
+          'Completed or participated donations cannot be cancelled.'
+        ),
+      };
+    }
+
+    const cancelledAt = new Date().toISOString();
+    const { error: updateError } = await participantsTable
+      .update({ status: 'cancelled', cancelled_at: cancelledAt })
+      .eq('id', existing.id);
+
+    if (updateError) {
+      return {
+        data: null,
+        error: toServiceError('DONOR_CANCEL_FAILED', 'Failed to cancel registration.'),
+      };
+    }
+
+    return {
+      data: {
+        event_id: eventId,
+        status: 'cancelled',
+        cancelled_at: cancelledAt,
+      },
+      error: null,
+    };
+  }
+
+  async listDonorRegistrations(userId: string): Promise<ServiceResult<DonorRegistrationView[]>> {
+    const participantsTable = this.supabase.from('event_participants') as any;
+    const eventsTable = this.supabase.from('events') as any;
+
+    const { data: rows, error: participantError } = await participantsTable
+      .select('id, event_id, status, check_in_code, eligibility_snapshot, applied_at, confirmed_at')
+      .eq('participant_type', 'donor')
+      .eq('participant_donor_id', userId)
+      .in('status', ['applied', 'confirmed'])
+      .order('applied_at', { ascending: false });
+
+    if (participantError) {
+      return {
+        data: null,
+        error: toServiceError('DONOR_REGISTRATIONS_FETCH_FAILED', 'Failed to load donor registrations.'),
+      };
+    }
+
+    const participantList = (rows ?? []) as Array<Record<string, unknown>>;
+    const eventIds = Array.from(new Set(participantList.map((r) => String(r.event_id)).filter(Boolean)));
+
+    let eventsById = new Map<string, Record<string, unknown>>();
+    if (eventIds.length > 0) {
+      const { data: eventsRows, error: eventsError } = await eventsTable
+        .select('id, title, event_date, start_time, end_time, address, hosting_organization, map_location_label, extra_data')
+        .in('id', eventIds);
+
+      if (eventsError) {
+        return {
+          data: null,
+          error: toServiceError('DONOR_REGISTRATIONS_EVENTS_FAILED', 'Failed to load registered drives.'),
+        };
+      }
+
+      eventsById = new Map(
+        ((eventsRows ?? []) as Array<Record<string, unknown>>).map((e) => [String(e.id), e])
+      );
+    }
+
+    const registrations: DonorRegistrationView[] = participantList
+      .map((row): DonorRegistrationView | null => {
+        const event = eventsById.get(String(row.event_id));
+        if (!event) return null;
+
+        const snap =
+          row.eligibility_snapshot && typeof row.eligibility_snapshot === 'object'
+            ? (row.eligibility_snapshot as Record<string, unknown>)
+            : null;
+
+        return {
+          id: String(row.id),
+          event_id: String(row.event_id),
+          check_in_code: typeof row.check_in_code === 'string' ? row.check_in_code : null,
+          registered_at: String(row.confirmed_at ?? row.applied_at ?? new Date().toISOString()),
+          status: 'confirmed',
+          eligibility_summary: {
+            cleared: snap?.cleared !== false,
+            advisory_note: typeof snap?.advisory_note === 'string' ? snap.advisory_note : undefined,
+            weight_kg: typeof snap?.weight_kg === 'number' ? snap.weight_kg : null,
+          },
+          drive_snapshot: {
+            title: String(event.title ?? 'Untitled Event'),
+            event_date: String(event.event_date ?? ''),
+            start_time: String(event.start_time ?? ''),
+            end_time: String(event.end_time ?? ''),
+            venue_name:
+              (typeof event.map_location_label === 'string' && event.map_location_label.trim()) ||
+              extraString(event.extra_data, 'venue_name') ||
+              String(event.address ?? ''),
+            address: String(event.address ?? ''),
+            city:
+              extraString(event.extra_data, 'city') ??
+              extraString(event.extra_data, 'municipality') ??
+              '',
+            province: extraString(event.extra_data, 'province') ?? '',
+            hosting_organization:
+              (typeof event.hosting_organization === 'string' && event.hosting_organization.trim()) ||
+              extraString(event.extra_data, 'hosting_organization') ||
+              'UNITE Partner Blood Center',
+          },
+        };
+      })
+      .filter((item): item is DonorRegistrationView => item !== null);
+
+    return { data: registrations, error: null };
   }
 }

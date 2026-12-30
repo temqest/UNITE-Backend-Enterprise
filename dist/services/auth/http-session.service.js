@@ -20,15 +20,17 @@ const refreshCookieName = process.env.AUTH_REFRESH_COOKIE_NAME?.trim() || 'unite
 const sameSite = normalizeSameSite(process.env.AUTH_COOKIE_SAME_SITE);
 const sessionMaxAgeDays = parsePositiveInt(process.env.SESSION_MAX_AGE_DAYS, 7);
 const refreshMaxAgeMs = sessionMaxAgeDays * 24 * 60 * 60 * 1000;
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY);
-const supabaseAuth = (0, supabase_js_1.createClient)(supabaseUrl, supabaseAnonKey, {
-    auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-    },
-});
+const supabaseUrl = process.env.SUPABASE_URL?.trim();
+const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY)?.trim();
+const supabaseAuth = supabaseUrl && supabaseAnonKey
+    ? (0, supabase_js_1.createClient)(supabaseUrl, supabaseAnonKey, {
+        auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+            detectSessionInUrl: false,
+        },
+    })
+    : null;
 const refreshSessionStore = supabase_client_1.supabaseServer;
 function normalizeSameSite(value) {
     const normalized = String(value ?? '').trim().toLowerCase();

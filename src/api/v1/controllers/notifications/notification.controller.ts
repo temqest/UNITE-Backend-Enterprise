@@ -1,4 +1,6 @@
 import { type Request, type Response } from 'express';
+import { getDatabaseConfig } from '../../../../config/database.config';
+import { createNotificationsRepository } from '../../../../repositories/factory';
 import { notificationService } from '../../../../services/notifications/notification.service';
 
 interface AuthenticatedUser {
@@ -22,29 +24,33 @@ function sendError(res: Response, statusCode: number, error: ApiError): void {
 }
 
 function parseBoolean(value: unknown, defaultValue = false): boolean {
-  if (typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    return value.toLowerCase() === 'true';
-  }
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') return value.toLowerCase() === 'true';
   return defaultValue;
 }
 
 function parseNumber(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : undefined;
   }
-
   return undefined;
 }
 
-function parseTypes(value: unknown): Array<'new_review_needed' | 'event_accepted' | 'event_rejected' | 'event_rescheduled' | 'event_canceled' | 'signup_approval_needed' | 'broadcast'> | undefined {
+function parseTypes(
+  value: unknown
+):
+  | Array<
+      | 'new_review_needed'
+      | 'event_accepted'
+      | 'event_rejected'
+      | 'event_rescheduled'
+      | 'event_canceled'
+      | 'signup_approval_needed'
+      | 'broadcast'
+    >
+  | undefined {
   const raw = Array.isArray(value)
     ? value
     : typeof value === 'string'
@@ -62,14 +68,25 @@ function parseTypes(value: unknown): Array<'new_review_needed' | 'event_accepted
   ]);
 
   const filtered = raw.filter(
-    (item): item is 'new_review_needed' | 'event_accepted' | 'event_rejected' | 'event_rescheduled' | 'event_canceled' | 'signup_approval_needed' | 'broadcast' =>
-      typeof item === 'string' && allowed.has(item)
+    (
+      item
+    ): item is
+      | 'new_review_needed'
+      | 'event_accepted'
+      | 'event_rejected'
+      | 'event_rescheduled'
+      | 'event_canceled'
+      | 'signup_approval_needed'
+      | 'broadcast' => typeof item === 'string' && allowed.has(item)
   );
 
   return filtered.length > 0 ? filtered : undefined;
 }
 
-export async function getNotificationsController(req: AuthenticatedRequest, res: Response): Promise<void> {
+export async function getNotificationsController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
   try {
     if (!req.user?.id || !req.user.org_id || req.user.is_active === false) {
       sendError(res, 401, {
@@ -79,21 +96,52 @@ export async function getNotificationsController(req: AuthenticatedRequest, res:
       return;
     }
 
+    const includeRead = parseBoolean(req.query?.include_read);
+    const includeBroadcast = parseBoolean(req.query?.include_broadcast, true);
+    const types = parseTypes(req.query?.types);
+    const limit = parseNumber(req.query?.limit);
+    const offset = parseNumber(req.query?.offset);
+
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createNotificationsRepository();
+      const pgRes = await repo.listNotifications({
+        orgId: req.user.org_id,
+        userId: req.user.id,
+        includeRead,
+        includeBroadcast,
+        types,
+        limit,
+        offset,
+      });
+
+      if (pgRes.error || !pgRes.data) {
+        sendError(res, 400, {
+          code: pgRes.error?.code ?? 'NOTIFICATION_LIST_FAILED',
+          message: pgRes.error?.message ?? 'Failed to fetch notifications.',
+          details: process.env.NODE_ENV === 'production' ? undefined : pgRes.error?.details,
+        });
+        return;
+      }
+
+      res.status(200).json({ success: true, data: pgRes.data });
+      return;
+    }
+
     const result = await notificationService.listNotifications({
       org_id: req.user.org_id,
       user_id: req.user.id,
-      include_read: parseBoolean(req.query?.include_read),
-      include_broadcast: parseBoolean(req.query?.include_broadcast, true),
-      types: parseTypes(req.query?.types),
-      limit: parseNumber(req.query?.limit),
-      offset: parseNumber(req.query?.offset),
+      include_read: includeRead,
+      include_broadcast: includeBroadcast,
+      types,
+      limit,
+      offset,
     });
 
     if (result.error || !result.data) {
       sendError(res, 400, {
         code: result.error?.code ?? 'NOTIFICATION_LIST_FAILED',
         message: result.error?.message ?? 'Failed to fetch notifications.',
-        details: result.error?.details,
+        details: process.env.NODE_ENV === 'production' ? undefined : result.error?.details,
       });
       return;
     }
@@ -103,12 +151,15 @@ export async function getNotificationsController(req: AuthenticatedRequest, res:
     sendError(res, 500, {
       code: 'NOTIFICATION_LIST_ERROR',
       message: 'Unexpected error while fetching notifications.',
-      details: error,
+      details: process.env.NODE_ENV === 'production' ? undefined : error,
     });
   }
 }
 
-export async function markNotificationReadController(req: AuthenticatedRequest, res: Response): Promise<void> {
+export async function markNotificationReadController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
   try {
     if (!req.user?.id || !req.user.org_id || req.user.is_active === false) {
       sendError(res, 401, {
@@ -130,12 +181,29 @@ export async function markNotificationReadController(req: AuthenticatedRequest, 
       return;
     }
 
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createNotificationsRepository();
+      const pgRes = await repo.markRead(req.user.org_id, req.user.id, notificationId);
+      if (pgRes.error || !pgRes.data) {
+        const status = pgRes.error?.code === 'NOTIFICATION_NOT_FOUND' ? 404 : 400;
+        sendError(res, status, {
+          code: pgRes.error?.code ?? 'NOTIFICATION_MARK_READ_FAILED',
+          message: pgRes.error?.message ?? 'Failed to mark notification as read.',
+          details: process.env.NODE_ENV === 'production' ? undefined : pgRes.error?.details,
+        });
+        return;
+      }
+
+      res.status(200).json({ success: true, data: pgRes.data });
+      return;
+    }
+
     const result = await notificationService.markRead(req.user.org_id, req.user.id, notificationId);
     if (result.error || !result.data) {
       sendError(res, 400, {
         code: result.error?.code ?? 'NOTIFICATION_MARK_READ_FAILED',
         message: result.error?.message ?? 'Failed to mark notification as read.',
-        details: result.error?.details,
+        details: process.env.NODE_ENV === 'production' ? undefined : result.error?.details,
       });
       return;
     }
@@ -145,12 +213,15 @@ export async function markNotificationReadController(req: AuthenticatedRequest, 
     sendError(res, 500, {
       code: 'NOTIFICATION_MARK_READ_ERROR',
       message: 'Unexpected error while marking notification as read.',
-      details: error,
+      details: process.env.NODE_ENV === 'production' ? undefined : error,
     });
   }
 }
 
-export async function getUnreadCountController(req: AuthenticatedRequest, res: Response): Promise<void> {
+export async function markAllNotificationsReadController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
   try {
     if (!req.user?.id || !req.user.org_id || req.user.is_active === false) {
       sendError(res, 401, {
@@ -160,12 +231,85 @@ export async function getUnreadCountController(req: AuthenticatedRequest, res: R
       return;
     }
 
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createNotificationsRepository();
+      const pgRes = await repo.markAllRead(req.user.org_id, req.user.id);
+      if (pgRes.error || !pgRes.data) {
+        sendError(res, 400, {
+          code: pgRes.error?.code ?? 'NOTIFICATION_MARK_ALL_READ_FAILED',
+          message: pgRes.error?.message ?? 'Failed to mark all notifications as read.',
+          details: process.env.NODE_ENV === 'production' ? undefined : pgRes.error?.details,
+        });
+        return;
+      }
+
+      res.status(200).json({ success: true, data: pgRes.data });
+      return;
+    }
+
+    // Fallback for Supabase mode: list unread and mark each
+    const listRes = await notificationService.listNotifications({
+      org_id: req.user.org_id,
+      user_id: req.user.id,
+      include_read: false,
+      include_broadcast: true,
+      limit: 100,
+    });
+    const items = listRes.data?.items ?? [];
+    await Promise.allSettled(
+      items.map((item) => notificationService.markRead(req.user!.org_id!, req.user!.id, item.id))
+    );
+    res.status(200).json({ success: true, data: { updated_count: items.length } });
+  } catch (error) {
+    sendError(res, 500, {
+      code: 'NOTIFICATION_MARK_ALL_READ_ERROR',
+      message: 'Unexpected error while marking all notifications as read.',
+      details: process.env.NODE_ENV === 'production' ? undefined : error,
+    });
+  }
+}
+
+export async function getUnreadCountController(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  try {
+    if (!req.user?.id || !req.user.org_id || req.user.is_active === false) {
+      sendError(res, 401, {
+        code: 'UNAUTHORIZED',
+        message: 'Active authenticated organization user required.',
+      });
+      return;
+    }
+
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createNotificationsRepository();
+      const pgRes = await repo.getUnreadCount(req.user.org_id, req.user.id);
+      if (pgRes.error || pgRes.data === null) {
+        sendError(res, 400, {
+          code: pgRes.error?.code ?? 'NOTIFICATION_UNREAD_COUNT_FAILED',
+          message: pgRes.error?.message ?? 'Failed to get unread notification count.',
+          details: process.env.NODE_ENV === 'production' ? undefined : pgRes.error?.details,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: {
+          unread_count: pgRes.data,
+          count: pgRes.data,
+        },
+      });
+      return;
+    }
+
     const result = await notificationService.getUnreadCount(req.user.org_id, req.user.id);
     if (result.error || result.data === null) {
       sendError(res, 400, {
         code: result.error?.code ?? 'NOTIFICATION_UNREAD_COUNT_FAILED',
         message: result.error?.message ?? 'Failed to get unread notification count.',
-        details: result.error?.details,
+        details: process.env.NODE_ENV === 'production' ? undefined : result.error?.details,
       });
       return;
     }
@@ -174,13 +318,14 @@ export async function getUnreadCountController(req: AuthenticatedRequest, res: R
       success: true,
       data: {
         unread_count: result.data,
+        count: result.data,
       },
     });
   } catch (error) {
     sendError(res, 500, {
       code: 'NOTIFICATION_UNREAD_COUNT_ERROR',
       message: 'Unexpected error while getting unread notification count.',
-      details: error,
+      details: process.env.NODE_ENV === 'production' ? undefined : error,
     });
   }
 }

@@ -82,7 +82,18 @@ function resolveConfig(): SupabaseRuntimeConfig {
   };
 }
 
-const runtimeConfig = resolveConfig();
+function tryResolveConfig(): SupabaseRuntimeConfig | null {
+  try {
+    return resolveConfig();
+  } catch (err) {
+    console.warn(
+      '[supabase] Supabase credentials not configured; Supabase client disabled until SUPABASE_URL/keys are set.'
+    );
+    return null;
+  }
+}
+
+const runtimeConfig = tryResolveConfig();
 
 const browserClientOptions: SupabaseClientOptions<'public'> = {
   auth: {
@@ -100,22 +111,34 @@ const serverClientOptions: SupabaseClientOptions<'public'> = {
   },
 };
 
-export const supabase: TypedSupabaseClient = createClient<Database>(
-  runtimeConfig.url,
-  runtimeConfig.anonKey,
-  browserClientOptions
-);
+function createDisabledSupabaseProxy(): TypedSupabaseClient {
+  return new Proxy({} as TypedSupabaseClient, {
+    get(_target, prop) {
+      if (prop === 'then') return undefined;
+      return () => {
+        throw new Error(
+          '[supabase] Supabase is not configured in this environment. Set SUPABASE_URL and keys, or use DB_PROVIDER=aws_postgres.'
+        );
+      };
+    },
+  });
+}
 
-export const supabaseServer: TypedSupabaseClient = createClient<Database>(
-  runtimeConfig.url,
-  runtimeConfig.serviceRoleKey,
-  serverClientOptions
-);
+export const supabase: TypedSupabaseClient = runtimeConfig
+  ? createClient<Database>(runtimeConfig.url, runtimeConfig.anonKey, browserClientOptions)
+  : createDisabledSupabaseProxy();
+
+export const supabaseServer: TypedSupabaseClient = runtimeConfig
+  ? createClient<Database>(runtimeConfig.url, runtimeConfig.serviceRoleKey, serverClientOptions)
+  : createDisabledSupabaseProxy();
 
 export const supabaseAdmin = supabaseServer;
 export const supabaseService = supabaseServer;
 
 export function createServerClient(serviceRoleKey?: string): TypedSupabaseClient {
+  if (!runtimeConfig) {
+    throw new Error('[supabase] Supabase is not configured in this environment.');
+  }
   const key = serviceRoleKey?.trim() || runtimeConfig.serviceRoleKey;
 
   if (!key) {
@@ -126,5 +149,8 @@ export function createServerClient(serviceRoleKey?: string): TypedSupabaseClient
 }
 
 export function getSupabaseConfig(): Readonly<SupabaseRuntimeConfig> {
+  if (!runtimeConfig) {
+    throw new Error('[supabase] Supabase is not configured in this environment.');
+  }
   return Object.freeze({ ...runtimeConfig });
 }

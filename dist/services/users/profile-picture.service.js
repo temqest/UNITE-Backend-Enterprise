@@ -6,6 +6,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.uploadProfilePictureService = uploadProfilePictureService;
 exports.deleteProfilePictureService = deleteProfilePictureService;
 exports.attachSignedProfileUrls = attachSignedProfileUrls;
+const database_config_1 = require("../../config/database.config");
+const s3_client_1 = require("../../lib/storage/s3.client");
 const supabase_client_1 = require("../../lib/supabase/supabase.client");
 const crypto_1 = __importDefault(require("crypto"));
 const sharp_1 = __importDefault(require("sharp"));
@@ -127,6 +129,9 @@ async function deleteProfilePictureService(userId) {
  * Modifies and returns a new array/object with `profile_picture_url` set to the signed URL.
  */
 async function attachSignedProfileUrls(users) {
+    if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+        return (0, s3_client_1.attachS3ProfilePictureUrls)(users);
+    }
     const isArray = Array.isArray(users);
     const userList = isArray ? users : [users];
     if (!userList.length)

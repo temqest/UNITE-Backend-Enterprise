@@ -15,9 +15,12 @@ import {
   GeographicArea,
 } from './auth.types';
 
-const supabaseUrl = process.env.SUPABASE_URL!;
-const supabaseKey = process.env.SUPABASE_ANON_KEY!;
-const supabase = createClient(supabaseUrl, supabaseKey);
+const supabaseUrl = process.env.SUPABASE_URL?.trim();
+const supabaseKey = (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY)?.trim();
+const supabase =
+  supabaseUrl && supabaseKey
+    ? createClient(supabaseUrl, supabaseKey)
+    : (null as unknown as ReturnType<typeof createClient>);
 
 type UserProfileRow = {
   id: string;
@@ -36,7 +39,7 @@ type UserProfileRow = {
 };
 
 function createTokenScopedClient(accessToken?: string) {
-  if (!accessToken) {
+  if (!accessToken || !supabaseUrl || !supabaseKey) {
     return supabase;
   }
 

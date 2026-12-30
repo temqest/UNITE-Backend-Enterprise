@@ -1,3 +1,4 @@
+import { getDatabaseConfig } from '../../config/database.config';
 import { supabaseServer } from '../../lib/supabase/supabase.client';
 import {
   ROLE_DEFAULT_PERMISSIONS,
@@ -80,6 +81,13 @@ export async function resolveUserAuthorization(user: AuthzUser): Promise<Resolve
   const cached = authzCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
     return cached.data;
+  }
+
+  if (getDatabaseConfig().provider === 'aws_postgres') {
+    return cacheAndReturn(cacheKey, {
+      role: canonicalRole,
+      permissions: getFallbackPermissions(user),
+    });
   }
 
   try {

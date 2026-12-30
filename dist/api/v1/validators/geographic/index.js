@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.municipalityUpdateSchema = exports.municipalityCreateSchema = exports.municipalityListQuerySchema = exports.municipalitiesByDistrictParamSchema = exports.municipalityIdParamSchema = exports.districtUpdateSchema = exports.districtCreateSchema = exports.districtListQuerySchema = exports.districtsByProvinceParamSchema = exports.districtIdParamSchema = exports.hierarchyQuerySchema = exports.locationSearchQuerySchema = exports.provincesByRegionParamSchema = exports.provinceUpdateSchema = exports.provinceCreateSchema = exports.provinceListQuerySchema = exports.provinceIdParamSchema = void 0;
+exports.municipalityUpdateSchema = exports.municipalityCreateSchema = exports.municipalityListQuerySchema = exports.municipalitiesByDistrictParamSchema = exports.municipalityIdParamSchema = exports.districtUpdateSchema = exports.districtCreateSchema = exports.districtListQuerySchema = exports.districtsByProvinceParamSchema = exports.districtIdParamSchema = exports.boundariesQuerySchema = exports.coverageOptionsQuerySchema = exports.hierarchyQuerySchema = exports.locationSearchQuerySchema = exports.provincesByRegionParamSchema = exports.provinceUpdateSchema = exports.provinceCreateSchema = exports.provinceListQuerySchema = exports.provinceIdParamSchema = void 0;
 var province_validator_1 = require("./province.validator");
 Object.defineProperty(exports, "provinceIdParamSchema", { enumerable: true, get: function () { return province_validator_1.provinceIdParamSchema; } });
 Object.defineProperty(exports, "provinceListQuerySchema", { enumerable: true, get: function () { return province_validator_1.provinceListQuerySchema; } });
@@ -9,6 +9,8 @@ Object.defineProperty(exports, "provinceUpdateSchema", { enumerable: true, get: 
 Object.defineProperty(exports, "provincesByRegionParamSchema", { enumerable: true, get: function () { return province_validator_1.provincesByRegionParamSchema; } });
 Object.defineProperty(exports, "locationSearchQuerySchema", { enumerable: true, get: function () { return province_validator_1.locationSearchQuerySchema; } });
 Object.defineProperty(exports, "hierarchyQuerySchema", { enumerable: true, get: function () { return province_validator_1.hierarchyQuerySchema; } });
+Object.defineProperty(exports, "coverageOptionsQuerySchema", { enumerable: true, get: function () { return province_validator_1.coverageOptionsQuerySchema; } });
+Object.defineProperty(exports, "boundariesQuerySchema", { enumerable: true, get: function () { return province_validator_1.boundariesQuerySchema; } });
 var district_validator_1 = require("./district.validator");
 Object.defineProperty(exports, "districtIdParamSchema", { enumerable: true, get: function () { return district_validator_1.districtIdParamSchema; } });
 Object.defineProperty(exports, "districtsByProvinceParamSchema", { enumerable: true, get: function () { return district_validator_1.districtsByProvinceParamSchema; } });

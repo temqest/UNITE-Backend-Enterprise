@@ -1,4 +1,5 @@
-import { supabaseServer as supabase } from '../../lib/supabase/supabase.client';
+import { createActivityLogRepository } from '../../repositories/factory';
+import type { ActivityLogRepository } from '../../repositories/types';
 
 export interface ActivityLogCreateInput {
   orgId: string;
@@ -22,18 +23,28 @@ export interface ActivityLogQueryFilters {
   actorUserId?: string;
   dateFrom?: string;
   dateTo?: string;
+  search?: string;
   page?: number;
   limit?: number;
 }
 
+let customRepositoryOverride: ActivityLogRepository | null = null;
+
 export class ActivityLogService {
+  static setRepositoryOverride(repo: ActivityLogRepository | null): void {
+    customRepositoryOverride = repo;
+  }
+
+  private static getRepository(): ActivityLogRepository {
+    return customRepositoryOverride ?? createActivityLogRepository();
+  }
+
   /**
    * Records an activity log.
-   * This method uses fire-and-forget or fails silently so it doesn't break the main request flow.
+   * Uses fire-and-forget / safe catch so audit logging never breaks the main request flow.
    */
   static async recordActivityLog(input: ActivityLogCreateInput): Promise<void> {
     try {
-      // Remove undefined values to prevent insertion issues
       const cleanMetadata = input.metadata ? JSON.parse(JSON.stringify(input.metadata)) : {};
 
       const payload = {
@@ -51,12 +62,17 @@ export class ActivityLogService {
         user_agent: input.userAgent || null,
       };
 
-      // We do not await this heavily or throw if it fails
-      supabase.from('organization_activity_logs').insert(payload as any).then(({ error }) => {
-        if (error) {
-          console.error('[ActivityLogService] Failed to record activity log asynchronously:', error.message);
-        }
-      });
+      const repo = ActivityLogService.getRepository();
+      const result = await repo.insert(payload);
+      if (!result.ok) {
+        const message =
+          result.error instanceof Error
+            ? result.error.message
+            : typeof result.error === 'object' && result.error && 'message' in result.error
+              ? String((result.error as { message?: unknown }).message)
+              : String(result.error ?? 'Unknown error');
+        console.error('[ActivityLogService] Failed to record activity log:', message);
+      }
     } catch (err) {
       console.error('[ActivityLogService] Exception in recordActivityLog:', err);
     }
@@ -65,43 +81,30 @@ export class ActivityLogService {
   static async queryLogs(filters: ActivityLogQueryFilters) {
     const limit = filters.limit || 50;
     const page = filters.page || 1;
-    const offset = (page - 1) * limit;
 
-    let query = supabase
-      .from('organization_activity_logs')
-      .select('*', { count: 'exact' })
-      .eq('org_id', filters.orgId);
+    const repo = ActivityLogService.getRepository();
+    const result = await repo.query({
+      orgId: filters.orgId,
+      action: filters.action,
+      entityType: filters.entityType,
+      actorUserId: filters.actorUserId,
+      dateFrom: filters.dateFrom,
+      dateTo: filters.dateTo,
+      search: filters.search,
+      page,
+      limit,
+    });
 
-    if (filters.action) {
-      query = query.eq('action', filters.action);
-    }
-    if (filters.entityType) {
-      query = query.eq('entity_type', filters.entityType);
-    }
-    if (filters.actorUserId) {
-      query = query.eq('actor_user_id', filters.actorUserId);
-    }
-    if (filters.dateFrom) {
-      query = query.gte('created_at', filters.dateFrom);
-    }
-    if (filters.dateTo) {
-      query = query.lte('created_at', filters.dateTo);
-    }
-
-    query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
-
-    const { data, error, count } = await query;
-
-    if (error) {
-      throw error;
+    if (result.error || !result.data) {
+      throw result.error ?? new Error('Failed to query activity logs.');
     }
 
     return {
-      logs: data || [],
-      total: count || 0,
+      logs: result.data.logs,
+      total: result.data.total,
       page,
       limit,
-      totalPages: count ? Math.ceil(count / limit) : 0,
+      totalPages: result.data.total ? Math.ceil(result.data.total / limit) : 0,
     };
   }
 }

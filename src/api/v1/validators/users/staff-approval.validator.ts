@@ -14,7 +14,10 @@ export const staffApprovalSchema = z.object({
     .optional()
     .nullable(),
   sector: z
-    .enum(['LGU', 'NON-LGU', 'Others', 'none'])
+    .string()
+    .trim()
+    .min(1, 'Sector cannot be empty')
+    .max(80, 'Sector must not exceed 80 characters')
     .optional()
     .nullable(),
   reason: z

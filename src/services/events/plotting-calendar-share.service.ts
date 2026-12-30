@@ -160,10 +160,22 @@ export class PlottingCalendarShareService {
       
       const calendar = calendarResult.data as PlottingCalendarRow & { public_access_code?: string | null };
       
+      const safeCalendar = {
+        id: calendar.id,
+        title: calendar.title,
+        description: calendar.description,
+        allowed_event_types: calendar.allowed_event_types,
+        allowed_dates: calendar.allowed_dates,
+        status: calendar.status,
+        expires_at: calendar.expires_at,
+        access_type: calendar.access_type,
+        max_events_per_date: calendar.max_events_per_date,
+        max_events_per_slot: calendar.max_events_per_slot,
+        is_protected: !!calendar.public_access_code,
+      };
+
       if (!calendar.public_access_code) {
-        // If it doesn't have an access code, technically it's accessible without one?
-        // Let's assume we still return success.
-        return { data: { success: true, calendar: calendarResult.data }, error: null };
+        return { data: { success: true, calendar: safeCalendar }, error: null };
       }
       
       if (!safeCompareCodes(parsed.access_code, calendar.public_access_code)) {
@@ -173,7 +185,7 @@ export class PlottingCalendarShareService {
         };
       }
       
-      return { data: { success: true, calendar: calendarResult.data }, error: null };
+      return { data: { success: true, calendar: safeCalendar }, error: null };
     } catch (error) {
       return {
         data: null,

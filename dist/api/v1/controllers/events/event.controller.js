@@ -1,5 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.getEventByIdController = getEventByIdController;
 exports.quickCreateEventController = quickCreateEventController;
 exports.createEventController = createEventController;
 exports.createManualEventController = createManualEventController;
@@ -11,76 +12,16 @@ exports.getPublicEventsController = getPublicEventsController;
 exports.updateEventController = updateEventController;
 exports.deleteEventController = deleteEventController;
 exports.deprecatedEventWorkflowController = deprecatedEventWorkflowController;
-const zod_1 = require("zod");
 const event_service_1 = require("../../../../services/events/event.service");
+const database_config_1 = require("../../../../config/database.config");
+const factory_1 = require("../../../../repositories/factory");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const events_validator_1 = require("../../validators/events/events.validator");
 const eventService = new event_service_1.EventService(supabase_client_1.supabaseServer);
-const eventTypeSchema = zod_1.z.enum(['blood_drive', 'training', 'advocacy', 'assembly']);
-const eventStatusSchema = zod_1.z.enum(['draft', 'plotted', 'needs_details', 'scheduled', 'published', 'ongoing', 'completed', 'cancelled']);
-const eventSetupStatusSchema = zod_1.z.enum(['needs_details', 'pending_setup', 'complete']);
-const eventCreationMethodSchema = zod_1.z.enum(['manual', 'plotting_calendar']);
-const createEventValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        org_id: zod_1.z.string().uuid().optional(),
-        title: zod_1.z.string().min(3),
-        address: zod_1.z.string().trim().min(1).optional().nullable(),
-        type: eventTypeSchema,
-        event_date: zod_1.z.string().date(),
-        start_time: zod_1.z.string().optional().nullable(),
-        end_time: zod_1.z.string().optional().nullable(),
-        description: zod_1.z.string().optional().nullable(),
-        image_url: zod_1.z.string().url().optional().nullable(),
-        extra_data: zod_1.z.record(zod_1.z.string(), zod_1.z.unknown()).optional(),
-        status: eventStatusSchema.optional(),
-        setup_status: eventSetupStatusSchema.optional(),
-        setup_completed_at: zod_1.z.string().datetime().optional().nullable(),
-        creation_method: eventCreationMethodSchema.optional(),
-        plotting_calendar_id: zod_1.z.string().uuid().optional().nullable(),
-        hosting_organization: zod_1.z.string().optional().nullable(),
-        visibility: zod_1.z.enum(['internal', 'public']).optional(),
-        requested_by_user_id: zod_1.z.string().uuid().optional().nullable(),
-        is_public: zod_1.z.boolean().optional(),
-    })
-        .safeParse(payload),
-};
-const updateEventValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        title: zod_1.z.string().min(3).optional(),
-        address: zod_1.z.string().trim().min(1).optional().nullable(),
-        type: eventTypeSchema.optional(),
-        event_date: zod_1.z.string().date().optional(),
-        start_time: zod_1.z.string().optional().nullable(),
-        end_time: zod_1.z.string().optional().nullable(),
-        description: zod_1.z.string().optional().nullable(),
-        image_url: zod_1.z.string().url().optional().nullable(),
-        extra_data: zod_1.z.record(zod_1.z.string(), zod_1.z.unknown()).optional(),
-        status: eventStatusSchema.optional(),
-        setup_status: eventSetupStatusSchema.optional(),
-        setup_completed_at: zod_1.z.string().datetime().optional().nullable(),
-        creation_method: eventCreationMethodSchema.optional(),
-        plotting_calendar_id: zod_1.z.string().uuid().optional().nullable(),
-        hosting_organization: zod_1.z.string().optional().nullable(),
-        visibility: zod_1.z.enum(['internal', 'public']).optional(),
-        completed_at: zod_1.z.string().datetime().optional().nullable(),
-        actual_collected_bags: zod_1.z.number().int().min(0).optional().nullable(),
-        actual_donors: zod_1.z.number().int().min(0).optional().nullable(),
-        wastage_units: zod_1.z.number().int().min(0).optional().nullable(),
-        post_event_notes: zod_1.z.string().optional().nullable(),
-        post_event_attachments: zod_1.z.array(zod_1.z.string().url()).optional(),
-        is_public: zod_1.z.boolean().optional(),
-    })
-        .safeParse(payload),
-};
-const statusUpdateValidator = {
-    validate: (payload) => zod_1.z
-        .object({
-        status: eventStatusSchema,
-        notes: zod_1.z.string().optional().nullable(),
-    })
-        .safeParse(payload),
-};
+const eventsPgRepo = (0, factory_1.createEventsRepository)();
+function isAwsPostgres() {
+    return (0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres';
+}
 function sendError(res, statusCode, error) {
     res.status(statusCode).json({ success: false, error });
 }
@@ -121,18 +62,65 @@ function requireAuthedOrgUser(req, res) {
 function getEventId(req) {
     return req.params?.eventId ?? req.params?.id ?? null;
 }
+function statusCodeForError(code) {
+    if (!code)
+        return 400;
+    if (code === 'PERMISSION_DENIED' || code === 'UNAUTHORIZED_ACCESS')
+        return 403;
+    if (code === 'EVENT_NOT_FOUND' || code === 'EVENT_NOT_VISIBLE')
+        return 404;
+    return 400;
+}
+async function getEventByIdController(req, res) {
+    try {
+        const user = requireAuthedOrgUser(req, res);
+        if (!user)
+            return;
+        const eventId = getEventId(req);
+        if (!eventId) {
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'id path parameter is required.' });
+            return;
+        }
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.getEventById(eventId, toActor(user))
+            : await eventService.getEventById(eventId, toActor(user));
+        if (result.error || !result.data) {
+            const code = result.error?.code ?? 'EVENT_NOT_FOUND';
+            sendError(res, code === 'UNAUTHORIZED_ACCESS' ? 403 : 404, {
+                code,
+                message: result.error?.message ?? 'Event not found.',
+            });
+            return;
+        }
+        res.status(200).json({ success: true, data: result.data });
+    }
+    catch {
+        sendError(res, 500, {
+            code: 'EVENT_GET_ERROR',
+            message: 'Unexpected error while fetching event.',
+        });
+    }
+}
 async function quickCreateEventController(req, res) {
     try {
         const user = requireAuthedOrgUser(req, res);
         if (!user)
             return;
-        const actor = toActor(user);
-        const result = await eventService.quickCreateEvent(actor, {
-            ...(req.body ?? {}),
-            org_id: user.org_id,
-        });
-        if (result.error || !result.data) {
+        const parsed = events_validator_1.quickCreateEventBodySchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
             sendError(res, 400, {
+                code: 'VALIDATION_ERROR',
+                message: 'Invalid quick create event payload.',
+                details: parsed.error.issues,
+            });
+            return;
+        }
+        const actor = toActor(user);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.quickCreateEvent(actor, parsed.data)
+            : await eventService.quickCreateEvent(actor, { ...parsed.data, org_id: user.org_id });
+        if (result.error || !result.data) {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_QUICK_CREATE_FAILED',
                 message: result.error?.message ?? 'Failed to quick create event.',
                 details: result.error?.details,
@@ -141,11 +129,10 @@ async function quickCreateEventController(req, res) {
         }
         res.status(201).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_QUICK_CREATE_ERROR',
             message: 'Unexpected error while quick creating event.',
-            details: error,
         });
     }
 }
@@ -154,7 +141,7 @@ async function createEventController(req, res) {
         const user = requireAuthedOrgUser(req, res);
         if (!user)
             return;
-        const validated = createEventValidator.validate(req.body ?? {});
+        const validated = events_validator_1.createEventBodySchema.safeParse(req.body ?? {});
         if (!validated.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -177,9 +164,11 @@ async function createEventController(req, res) {
             creation_method: 'manual',
             extra_data: validated.data.extra_data ?? {},
         };
-        const result = await eventService.createEvent(actor, payload);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.createEvent(actor, payload)
+            : await eventService.createEvent(actor, payload);
         if (result.error || !result.data) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_CREATE_FAILED',
                 message: result.error?.message ?? 'Failed to create event.',
                 details: result.error?.details,
@@ -188,11 +177,10 @@ async function createEventController(req, res) {
         }
         res.status(201).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_CREATE_ERROR',
             message: 'Unexpected error while creating event.',
-            details: error,
         });
     }
 }
@@ -207,6 +195,7 @@ async function getEventsController(req, res) {
         const query = req.query ?? {};
         const statusQuery = query.statuses ?? query.status;
         const typeQuery = query.types ?? query.type;
+        const includePublic = query.include_public === 'true' || query.include_public === true;
         const filter = {
             org_id: user.org_id,
             statuses: parseStringArray(statusQuery),
@@ -216,29 +205,29 @@ async function getEventsController(req, res) {
             from_date: typeof query.from_date === 'string' ? query.from_date : undefined,
             to_date: typeof query.to_date === 'string' ? query.to_date : undefined,
             requested_by_user_id: typeof query.requested_by_user_id === 'string' ? query.requested_by_user_id : undefined,
-            include_public: false, // Strictly confine operational data to the organization scope
+            include_public: includePublic,
             hosting_organization: typeof query.hosting_organization === 'string' ? query.hosting_organization : undefined,
             search: typeof query.search === 'string' ? query.search : undefined,
-            limit: typeof query.limit === 'string' ? Number(query.limit) : undefined,
-            offset: typeof query.offset === 'string' ? Number(query.offset) : undefined,
+            limit: typeof query.limit === 'number' ? query.limit : typeof query.limit === 'string' ? Number(query.limit) : undefined,
+            offset: typeof query.offset === 'number' ? query.offset : typeof query.offset === 'string' ? Number(query.offset) : undefined,
         };
         const actor = toActor(user);
-        const result = await eventService.listEvents(actor, filter);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.listEvents(actor, filter)
+            : await eventService.listEvents(actor, { ...filter, include_public: false });
         if (result.error || !result.data) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_LIST_FAILED',
                 message: result.error?.message ?? 'Failed to fetch events.',
-                details: result.error?.details,
             });
             return;
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_LIST_ERROR',
             message: 'Unexpected error while fetching events.',
-            details: error,
         });
     }
 }
@@ -249,16 +238,24 @@ async function completeEventDetailsController(req, res) {
             return;
         const eventId = getEventId(req);
         if (!eventId) {
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'eventId path parameter is required.' });
+            return;
+        }
+        const validated = events_validator_1.completeEventDetailsBodySchema.safeParse(req.body ?? {});
+        if (!validated.success) {
             sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'eventId path parameter is required.',
+                code: 'VALIDATION_ERROR',
+                message: 'Invalid complete event details payload.',
+                details: validated.error.issues,
             });
             return;
         }
         const actor = toActor(user);
-        const result = await eventService.completeEventDetails(actor, eventId, req.body ?? {});
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.completeEventDetails(actor, eventId, validated.data)
+            : await eventService.completeEventDetails(actor, eventId, validated.data);
         if (result.error || !result.data) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_COMPLETE_DETAILS_FAILED',
                 message: result.error?.message ?? 'Failed to save event details.',
                 details: result.error?.details,
@@ -267,11 +264,10 @@ async function completeEventDetailsController(req, res) {
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_COMPLETE_DETAILS_ERROR',
             message: 'Unexpected error while saving event details.',
-            details: error,
         });
     }
 }
@@ -282,13 +278,10 @@ async function patchEventStatusController(req, res) {
             return;
         const eventId = getEventId(req);
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'eventId path parameter is required.' });
             return;
         }
-        const validated = statusUpdateValidator.validate(req.body ?? {});
+        const validated = events_validator_1.eventStatusBodySchema.safeParse(req.body ?? {});
         if (!validated.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -297,9 +290,12 @@ async function patchEventStatusController(req, res) {
             });
             return;
         }
-        const result = await eventService.setEventStatus(toActor(user), eventId, validated.data);
+        const actor = toActor(user);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.setEventStatus(actor, eventId, validated.data)
+            : await eventService.setEventStatus(actor, eventId, validated.data);
         if (result.error || !result.data) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_STATUS_UPDATE_FAILED',
                 message: result.error?.message ?? 'Failed to update event status.',
                 details: result.error?.details,
@@ -308,11 +304,10 @@ async function patchEventStatusController(req, res) {
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_STATUS_UPDATE_ERROR',
             message: 'Unexpected error while updating event status.',
-            details: error,
         });
     }
 }
@@ -323,15 +318,15 @@ async function publishEventController(req, res) {
             return;
         const eventId = getEventId(req);
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'eventId path parameter is required.' });
             return;
         }
-        const result = await eventService.publishEvent(toActor(user), eventId);
+        const actor = toActor(user);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.setEventStatus(actor, eventId, { status: 'published' })
+            : await eventService.publishEvent(actor, eventId);
         if (result.error || !result.data) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_PUBLISH_FAILED',
                 message: result.error?.message ?? 'Failed to publish event.',
                 details: result.error?.details,
@@ -340,11 +335,10 @@ async function publishEventController(req, res) {
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_PUBLISH_ERROR',
             message: 'Unexpected error while publishing event.',
-            details: error,
         });
     }
 }
@@ -352,31 +346,32 @@ async function getPublicEventsController(req, res) {
     try {
         const query = req.query ?? {};
         const typeQuery = query.types ?? query.type;
-        const result = await eventService.listPublicEvents({
+        const filter = {
             from_date: typeof query.from_date === 'string' ? query.from_date : undefined,
             to_date: typeof query.to_date === 'string' ? query.to_date : undefined,
             types: parseStringArray(typeQuery),
             search: typeof query.search === 'string' ? query.search : undefined,
-            limit: typeof query.limit === 'string' ? Number(query.limit) : undefined,
-            offset: typeof query.offset === 'string' ? Number(query.offset) : undefined,
+            limit: typeof query.limit === 'number' ? query.limit : typeof query.limit === 'string' ? Number(query.limit) : undefined,
+            offset: typeof query.offset === 'number' ? query.offset : typeof query.offset === 'string' ? Number(query.offset) : undefined,
             province: typeof query.province === 'string' ? query.province : undefined,
             city: typeof query.city === 'string' ? query.city : undefined,
-        });
+        };
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.listPublicEvents(filter)
+            : await eventService.listPublicEvents(filter);
         if (result.error || !result.data) {
             sendError(res, 400, {
                 code: result.error?.code ?? 'PUBLIC_EVENT_LIST_FAILED',
                 message: result.error?.message ?? 'Failed to fetch public events.',
-                details: result.error?.details,
             });
             return;
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'PUBLIC_EVENT_LIST_ERROR',
             message: 'Unexpected error while fetching public events.',
-            details: error,
         });
     }
 }
@@ -387,13 +382,10 @@ async function updateEventController(req, res) {
             return;
         const eventId = getEventId(req);
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'eventId path parameter is required.' });
             return;
         }
-        const validated = updateEventValidator.validate(req.body ?? {});
+        const validated = events_validator_1.updateEventBodySchema.safeParse(req.body ?? {});
         if (!validated.success) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
@@ -402,9 +394,12 @@ async function updateEventController(req, res) {
             });
             return;
         }
-        const result = await eventService.updateEvent(toActor(user), eventId, validated.data);
+        const actor = toActor(user);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.updateEvent(actor, eventId, validated.data)
+            : await eventService.updateEvent(actor, eventId, validated.data);
         if (result.error || !result.data) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error?.code), {
                 code: result.error?.code ?? 'EVENT_UPDATE_FAILED',
                 message: result.error?.message ?? 'Failed to update event.',
                 details: result.error?.details,
@@ -413,11 +408,10 @@ async function updateEventController(req, res) {
         }
         res.status(200).json({ success: true, data: result.data });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_UPDATE_ERROR',
             message: 'Unexpected error while updating event.',
-            details: error,
         });
     }
 }
@@ -428,33 +422,30 @@ async function deleteEventController(req, res) {
             return;
         const eventId = getEventId(req);
         if (!eventId) {
-            sendError(res, 400, {
-                code: 'EVENT_ID_REQUIRED',
-                message: 'eventId path parameter is required.',
-            });
+            sendError(res, 400, { code: 'EVENT_ID_REQUIRED', message: 'eventId path parameter is required.' });
             return;
         }
-        const result = await eventService.deleteEvent(toActor(user), eventId);
+        const actor = toActor(user);
+        const result = isAwsPostgres()
+            ? await eventsPgRepo.deleteEvent(actor, eventId)
+            : await eventService.deleteEvent(actor, eventId);
         if (result.error) {
-            sendError(res, 400, {
+            sendError(res, statusCodeForError(result.error.code), {
                 code: result.error.code,
                 message: result.error.message,
-                details: result.error.details,
             });
             return;
         }
         res.status(200).json({ success: true, data: null });
     }
-    catch (error) {
+    catch {
         sendError(res, 500, {
             code: 'EVENT_DELETE_ERROR',
             message: 'Unexpected error while deleting event.',
-            details: error,
         });
     }
 }
-async function deprecatedEventWorkflowController(req, res) {
-    void req;
+async function deprecatedEventWorkflowController(_req, res) {
     res.status(410).json({
         success: false,
         error: {
