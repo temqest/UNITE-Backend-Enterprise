@@ -1,5 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
 import { cancelEventController } from '../../controllers/events/approval.controller';
+import {
+  deleteEventAttachmentController,
+  deleteEventImageController,
+  uploadEventAttachmentController,
+  uploadEventImageController,
+} from '../../controllers/events/event-media.controller';
 import {
   completeEventDetailsController,
   createEventController,
@@ -54,6 +61,14 @@ type AuthenticatedRequest = Request & {
 };
 
 const eventsRouter = Router();
+const uploadBanner = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 },
+});
+const uploadAttachment = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
 const paramsValidator = toValidator(uuidParamSchema);
 const participantStatusParamsValidator = toValidator(participantParamSchema);
 const listQueryValidator = toValidator(eventsListQuerySchema);
@@ -88,6 +103,10 @@ eventsRouter.patch('/:id/status', authMiddleware, requireActiveUser, requireOrgS
 eventsRouter.patch('/:id/publish', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), forbidRoles(['stakeholder', 'volunteer']), validateMiddleware(paramsValidator, 'params'), asyncHandler(publishEventController as any));
 eventsRouter.patch('/:id/cancel', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), forbidRoles(['stakeholder', 'volunteer']), validateMiddleware(paramsValidator, 'params'), asyncHandler(cancelEventController as any));
 eventsRouter.patch('/:id', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), validateMiddleware(paramsValidator, 'params'), asyncHandler(updateEventController as any));
+eventsRouter.post('/:id/image', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), validateMiddleware(paramsValidator, 'params'), uploadBanner.single('image'), asyncHandler(uploadEventImageController as any));
+eventsRouter.delete('/:id/image', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), validateMiddleware(paramsValidator, 'params'), asyncHandler(deleteEventImageController as any));
+eventsRouter.post('/:id/attachments', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), validateMiddleware(paramsValidator, 'params'), uploadAttachment.single('file'), asyncHandler(uploadEventAttachmentController as any));
+eventsRouter.delete('/:id/attachments', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), validateMiddleware(paramsValidator, 'params'), asyncHandler(deleteEventAttachmentController as any));
 eventsRouter.delete('/:id', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.update'), validateMiddleware(paramsValidator, 'params'), asyncHandler(deleteEventController as any));
 
 eventsRouter.post('/:id/approve', authMiddleware, requireActiveUser, requireOrgScope, authorize('events.approve'), validateMiddleware(paramsValidator, 'params'), asyncHandler(deprecatedEventWorkflowController as any));

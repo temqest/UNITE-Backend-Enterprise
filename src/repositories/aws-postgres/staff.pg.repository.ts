@@ -634,7 +634,7 @@ export class PostgresStaffRepository {
     userId: string;
     orgId: string;
     path: string;
-    dataUrl: string;
+    dataUrl: string | null;
   }): Promise<RepositoryResult<Record<string, unknown>>> {
     try {
       const res = await this.pool.query(

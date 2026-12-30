@@ -1,3 +1,5 @@
+import { getDatabaseConfig } from '../../config/database.config';
+import { attachS3ProfilePictureUrls } from '../../lib/storage/s3.client';
 import { supabaseServer } from '../../lib/supabase/supabase.client';
 import crypto from 'crypto';
 import sharp from 'sharp';
@@ -144,6 +146,10 @@ export async function deleteProfilePictureService(userId: string) {
  * Modifies and returns a new array/object with `profile_picture_url` set to the signed URL.
  */
 export async function attachSignedProfileUrls<T extends { profile_picture_path?: string | null, profile_picture_url?: string | null }>(users: T | T[]): Promise<T | T[]> {
+  if (getDatabaseConfig().provider === 'aws_postgres') {
+    return attachS3ProfilePictureUrls(users);
+  }
+
   const isArray = Array.isArray(users);
   const userList = isArray ? users : [users];
   if (!userList.length) return users;

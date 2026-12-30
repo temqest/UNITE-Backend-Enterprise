@@ -1,8 +1,13 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.eventsRouter = void 0;
 const express_1 = require("express");
+const multer_1 = __importDefault(require("multer"));
 const approval_controller_1 = require("../../controllers/events/approval.controller");
+const event_media_controller_1 = require("../../controllers/events/event-media.controller");
 const event_controller_1 = require("../../controllers/events/event.controller");
 const operations_controller_1 = require("../../controllers/events/operations.controller");
 const participant_controller_1 = require("../../controllers/events/participant.controller");
@@ -13,6 +18,14 @@ const validate_middleware_1 = require("../../../../middelware/validate.middlewar
 const async_handler_1 = require("../../../../lib/async-handler");
 const eventsRouter = (0, express_1.Router)();
 exports.eventsRouter = eventsRouter;
+const uploadBanner = (0, multer_1.default)({
+    storage: multer_1.default.memoryStorage(),
+    limits: { fileSize: 8 * 1024 * 1024 },
+});
+const uploadAttachment = (0, multer_1.default)({
+    storage: multer_1.default.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 },
+});
 const paramsValidator = (0, events_validator_1.toValidator)(events_validator_1.uuidParamSchema);
 const participantStatusParamsValidator = (0, events_validator_1.toValidator)(events_validator_1.participantParamSchema);
 const listQueryValidator = (0, events_validator_1.toValidator)(events_validator_1.eventsListQuerySchema);
@@ -45,6 +58,10 @@ eventsRouter.patch('/:id/status', auth_middleware_1.authMiddleware, authorizatio
 eventsRouter.patch('/:id/publish', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), forbidRoles(['stakeholder', 'volunteer']), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_controller_1.publishEventController));
 eventsRouter.patch('/:id/cancel', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), forbidRoles(['stakeholder', 'volunteer']), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(approval_controller_1.cancelEventController));
 eventsRouter.patch('/:id', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_controller_1.updateEventController));
+eventsRouter.post('/:id/image', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), uploadBanner.single('image'), (0, async_handler_1.asyncHandler)(event_media_controller_1.uploadEventImageController));
+eventsRouter.delete('/:id/image', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_media_controller_1.deleteEventImageController));
+eventsRouter.post('/:id/attachments', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), uploadAttachment.single('file'), (0, async_handler_1.asyncHandler)(event_media_controller_1.uploadEventAttachmentController));
+eventsRouter.delete('/:id/attachments', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_media_controller_1.deleteEventAttachmentController));
 eventsRouter.delete('/:id', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.update'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_controller_1.deleteEventController));
 eventsRouter.post('/:id/approve', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.approve'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_controller_1.deprecatedEventWorkflowController));
 eventsRouter.post('/:id/reject', auth_middleware_1.authMiddleware, authorization_middleware_1.requireActiveUser, authorization_middleware_1.requireOrgScope, (0, authorization_middleware_1.authorize)('events.approve'), (0, validate_middleware_1.validateMiddleware)(paramsValidator, 'params'), (0, async_handler_1.asyncHandler)(event_controller_1.deprecatedEventWorkflowController));

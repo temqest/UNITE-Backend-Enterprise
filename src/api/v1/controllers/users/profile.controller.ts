@@ -91,7 +91,8 @@ export async function getProfileController(req: Request, res: Response): Promise
         });
         return;
       }
-      res.status(200).json({ success: true, data: shapePgStaffRow(result.data) });
+      const signed = await attachSignedProfileUrls(shapePgStaffRow(result.data) as any);
+      res.status(200).json({ success: true, data: signed });
       return;
     }
 

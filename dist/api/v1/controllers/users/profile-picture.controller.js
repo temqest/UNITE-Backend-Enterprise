@@ -10,6 +10,7 @@ const sharp_1 = __importDefault(require("sharp"));
 const database_config_1 = require("../../../../config/database.config");
 const factory_1 = require("../../../../repositories/factory");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const s3_client_1 = require("../../../../lib/storage/s3.client");
 const profile_picture_service_1 = require("../../../../services/users/profile-picture.service");
 function sendError(res, statusCode, error) {
     res.status(statusCode).json({ success: false, error });
@@ -92,7 +93,7 @@ async function uploadProfilePictureController(req, res) {
             let processedBuffer;
             try {
                 processedBuffer = await (0, sharp_1.default)(req.file.buffer)
-                    .resize(256, 256, { fit: 'cover', withoutEnlargement: true })
+                    .resize(512, 512, { fit: 'cover', withoutEnlargement: true })
                     .webp({ quality: 80 })
                     .toBuffer();
             }
@@ -103,22 +104,54 @@ async function uploadProfilePictureController(req, res) {
                 });
                 return;
             }
-            const dataUrl = `data:image/webp;base64,${processedBuffer.toString('base64')}`;
-            const logicalPath = `orgs/${req.user.org_id}/users/${targetUserId}/avatar-${Date.now()}-${crypto_1.default.randomBytes(4).toString('hex')}.webp`;
+            if (!(0, s3_client_1.isS3Configured)()) {
+                sendError(res, 503, {
+                    code: 'STORAGE_NOT_CONFIGURED',
+                    message: 'S3 storage is not configured on the server.',
+                });
+                return;
+            }
+            const oldPath = typeof targetRes.data.profile_picture_path === 'string'
+                ? targetRes.data.profile_picture_path
+                : null;
+            const objectKey = `orgs/${req.user.org_id}/users/${targetUserId}/avatar-${Date.now()}-${crypto_1.default.randomBytes(4).toString('hex')}.webp`;
+            try {
+                await (0, s3_client_1.uploadObjectToS3)({
+                    key: objectKey,
+                    body: processedBuffer,
+                    contentType: 'image/webp',
+                    cacheControl: 'private, max-age=31536000',
+                });
+            }
+            catch (s3Error) {
+                console.error('[s3] Profile picture upload failed:', s3Error instanceof Error ? s3Error.message : 'unknown');
+                sendError(res, 502, {
+                    code: 'UPLOAD_FAILED',
+                    message: 'Failed to upload profile picture to storage.',
+                });
+                return;
+            }
             const updateRes = await repo.updateProfilePicture({
                 userId: targetUserId,
                 orgId: req.user.org_id,
-                path: logicalPath,
-                dataUrl,
+                path: objectKey,
+                dataUrl: null,
             });
             if (updateRes.error || !updateRes.data) {
+                await (0, s3_client_1.deleteObjectFromS3)(objectKey).catch(() => undefined);
                 sendError(res, 400, {
                     code: updateRes.error?.code ?? 'UPLOAD_FAILED',
                     message: updateRes.error?.message ?? 'Failed to save profile picture.',
                 });
                 return;
             }
-            res.status(200).json({ success: true, data: updateRes.data });
+            if (oldPath && (0, s3_client_1.isS3ObjectKey)(oldPath) && oldPath !== objectKey) {
+                (0, s3_client_1.deleteObjectFromS3)(oldPath).catch((err) => {
+                    console.error('[s3] Failed to delete old profile picture:', err instanceof Error ? err.message : 'unknown');
+                });
+            }
+            const signed = await (0, s3_client_1.attachS3ProfilePictureUrls)(updateRes.data);
+            res.status(200).json({ success: true, data: signed });
             return;
         }
         const { data: targetUser, error: targetError } = await supabase_client_1.supabaseServer
@@ -201,6 +234,22 @@ async function deleteProfilePictureController(req, res) {
                     message: 'You do not have permission to update this profile.',
                 });
                 return;
+            }
+            const oldPath = typeof targetRes.data.profile_picture_path === 'string'
+                ? targetRes.data.profile_picture_path
+                : null;
+            if (oldPath && (0, s3_client_1.isS3ObjectKey)(oldPath) && (0, s3_client_1.isS3Configured)()) {
+                try {
+                    await (0, s3_client_1.deleteObjectFromS3)(oldPath);
+                }
+                catch (s3Error) {
+                    console.error('[s3] Profile picture delete failed:', s3Error instanceof Error ? s3Error.message : 'unknown');
+                    sendError(res, 502, {
+                        code: 'DELETE_FAILED',
+                        message: 'Failed to delete profile picture from storage.',
+                    });
+                    return;
+                }
             }
             const delRes = await repo.deleteProfilePicture({
                 userId: targetUserId,

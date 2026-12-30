@@ -54,7 +54,8 @@ async function getProfileController(req, res) {
                 });
                 return;
             }
-            res.status(200).json({ success: true, data: (0, staff_pg_repository_1.shapePgStaffRow)(result.data) });
+            const signed = await (0, profile_picture_service_1.attachSignedProfileUrls)((0, staff_pg_repository_1.shapePgStaffRow)(result.data));
+            res.status(200).json({ success: true, data: signed });
             return;
         }
         let query = supabase_client_1.supabaseServer.from('users').select('*').eq('id', targetUserId);
