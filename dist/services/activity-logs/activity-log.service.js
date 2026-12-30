@@ -57,6 +57,7 @@ class ActivityLogService {
             actorUserId: filters.actorUserId,
             dateFrom: filters.dateFrom,
             dateTo: filters.dateTo,
+            search: filters.search,
             page,
             limit,
         });

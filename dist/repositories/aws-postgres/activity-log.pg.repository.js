@@ -34,11 +34,18 @@ class PostgresActivityLogRepository {
             const conditions = ['org_id = $1'];
             const params = [filters.orgId];
             if (filters.action) {
-                params.push(filters.action);
-                conditions.push(`action = $${params.length}`);
+                const trimmedAction = filters.action.trim();
+                if (trimmedAction.endsWith('.')) {
+                    params.push(`${trimmedAction.replace(/[%_]/g, '\\$&')}%`);
+                    conditions.push(`action ILIKE $${params.length}`);
+                }
+                else {
+                    params.push(trimmedAction);
+                    conditions.push(`action = $${params.length}`);
+                }
             }
             if (filters.entityType) {
-                params.push(filters.entityType);
+                params.push(filters.entityType.trim());
                 conditions.push(`entity_type = $${params.length}`);
             }
             if (filters.actorUserId) {
@@ -52,6 +59,15 @@ class PostgresActivityLogRepository {
             if (filters.dateTo) {
                 params.push(filters.dateTo);
                 conditions.push(`created_at <= $${params.length}`);
+            }
+            if (filters.search && filters.search.trim().length > 0) {
+                const escaped = filters.search.trim().replace(/[%_]/g, '\\$&');
+                params.push(`%${escaped}%`);
+                conditions.push(`(COALESCE(actor_name, '') ILIKE $${params.length}
+            OR COALESCE(actor_email, '') ILIKE $${params.length}
+            OR COALESCE(description, '') ILIKE $${params.length}
+            OR COALESCE(entity_label, '') ILIKE $${params.length}
+            OR COALESCE(action, '') ILIKE $${params.length})`);
             }
             const whereSql = conditions.join(' AND ');
             const offset = (filters.page - 1) * filters.limit;

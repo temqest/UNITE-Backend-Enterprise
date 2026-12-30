@@ -4,11 +4,15 @@ import { PostgresActivityLogRepository } from './aws-postgres/activity-log.pg.re
 import { PostgresAnalyticsRepository } from './aws-postgres/analytics.pg.repository';
 import { LocalPostgresAuthIdentityProvider } from './aws-postgres/auth-identity.local.provider';
 import { PostgresDashboardReadRepository } from './aws-postgres/dashboard-read.pg.repository';
+import { PostgresDonorRepository } from './aws-postgres/donor.pg.repository';
 import { PostgresEventsRepository } from './aws-postgres/events.pg.repository';
 import { PostgresFacilityRegistrationRepository } from './aws-postgres/facility-registration.pg.repository';
 import { PostgresInventoryRepository } from './aws-postgres/inventory.pg.repository';
+import { PostgresNotificationsRepository } from './aws-postgres/notifications.pg.repository';
 import { PostgresPlottingCalendarRepository } from './aws-postgres/plotting-calendar.pg.repository';
 import { PostgresRequisitionRepository } from './aws-postgres/requisitions.pg.repository';
+import { PostgresSettingsRepository } from './aws-postgres/settings.pg.repository';
+import { PostgresStaffRepository } from './aws-postgres/staff.pg.repository';
 import { PostgresWaitlistRepository } from './aws-postgres/waitlist.pg.repository';
 import { SupabaseActivityLogRepository } from './supabase/activity-log.supabase.repository';
 import { SupabaseAnalyticsRepository } from './supabase/analytics.supabase.repository';
@@ -110,4 +114,20 @@ export function createEventsRepository(): PostgresEventsRepository {
 
 export function createPlottingCalendarRepository(): PostgresPlottingCalendarRepository {
   return new PostgresPlottingCalendarRepository();
+}
+
+export function createStaffRepository(): PostgresStaffRepository {
+  return new PostgresStaffRepository();
+}
+
+export function createSettingsRepository(): PostgresSettingsRepository {
+  return new PostgresSettingsRepository();
+}
+
+export function createNotificationsRepository(): PostgresNotificationsRepository {
+  return new PostgresNotificationsRepository();
+}
+
+export function createDonorRepository(): PostgresDonorRepository {
+  return new PostgresDonorRepository();
 }

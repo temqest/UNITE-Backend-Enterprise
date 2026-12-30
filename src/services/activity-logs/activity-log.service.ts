@@ -23,6 +23,7 @@ export interface ActivityLogQueryFilters {
   actorUserId?: string;
   dateFrom?: string;
   dateTo?: string;
+  search?: string;
   page?: number;
   limit?: number;
 }
@@ -89,6 +90,7 @@ export class ActivityLogService {
       actorUserId: filters.actorUserId,
       dateFrom: filters.dateFrom,
       dateTo: filters.dateTo,
+      search: filters.search,
       page,
       limit,
     });

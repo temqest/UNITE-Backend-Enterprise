@@ -1,12 +1,16 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.shapePgStaffRow = void 0;
 exports.listStaffController = listStaffController;
 exports.createStaffManagementController = createStaffManagementController;
 exports.updateStaffManagementController = updateStaffManagementController;
 exports.deleteStaffManagementController = deleteStaffManagementController;
 const database_config_1 = require("../../../../config/database.config");
 const factory_1 = require("../../../../repositories/factory");
+const staff_pg_repository_1 = require("../../../../repositories/aws-postgres/staff.pg.repository");
+Object.defineProperty(exports, "shapePgStaffRow", { enumerable: true, get: function () { return staff_pg_repository_1.shapePgStaffRow; } });
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const activity_log_service_1 = require("../../../../services/activity-logs/activity-log.service");
 const user_service_1 = require("../../../../services/users/user.service");
 const notification_service_1 = require("../../../../services/notifications/notification.service");
 const rbac_constants_1 = require("../../../../services/auth/rbac.constants");
@@ -21,12 +25,13 @@ function isAdminLike(user) {
 }
 function hasManageUsersPermission(user) {
     const permissions = user.role?.permissions ?? [];
-    return permissions.includes('*') || permissions.includes('users.invite') || permissions.includes('manage_staff');
+    return (permissions.includes('*') ||
+        permissions.includes('users.invite') ||
+        permissions.includes('manage_staff'));
 }
 function normalizeOptionalText(value) {
-    if (typeof value !== 'string') {
+    if (typeof value !== 'string')
         return undefined;
-    }
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : undefined;
 }
@@ -35,20 +40,13 @@ function buildRoleFromInput(roleTypeRaw) {
     const canonical = (0, rbac_constants_1.resolveCanonicalRole)(roleType);
     const defaultPermissions = rbac_constants_1.ROLE_DEFAULT_PERMISSIONS[canonical] ?? [];
     if (roleType === canonical || roleType === 'super_admin') {
-        return {
-            type: roleType,
-            permissions: [...defaultPermissions],
-        };
+        return { type: roleType, permissions: [...defaultPermissions] };
     }
-    return {
-        type: roleType,
-        permissions: [],
-    };
+    return { type: roleType, permissions: [] };
 }
 function toGeographicAreaObject(value) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
         return {};
-    }
     return { ...value };
 }
 function hasOwnKeys(value) {
@@ -83,7 +81,7 @@ async function listStaffController(req, res) {
         const roleFilter = normalizeOptionalText(req.query?.role);
         const search = normalizeOptionalText(req.query?.search);
         if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
-            const repo = (0, factory_1.createDashboardReadRepository)();
+            const repo = (0, factory_1.createStaffRepository)();
             const pgResult = await repo.listStaff({
                 orgId: req.user.org_id,
                 excludeUserId: req.user.id,
@@ -95,12 +93,11 @@ async function listStaffController(req, res) {
                 sendError(res, 400, {
                     code: pgResult.error?.code ?? 'STAFF_LIST_FAILED',
                     message: pgResult.error?.message ?? 'Failed to list staff users.',
-                    details: pgResult.error?.details,
+                    details: process.env.NODE_ENV === 'production' ? undefined : pgResult.error?.details,
                 });
                 return;
             }
-            const users = pgResult.data.map((user) => shapeStaffResponse(user));
-            res.status(200).json({ success: true, data: users });
+            res.status(200).json({ success: true, data: pgResult.data });
             return;
         }
         let query = supabase_client_1.supabaseServer
@@ -124,7 +121,7 @@ async function listStaffController(req, res) {
             sendError(res, 400, {
                 code: 'STAFF_LIST_FAILED',
                 message: 'Failed to list staff users.',
-                details: error,
+                details: process.env.NODE_ENV === 'production' ? undefined : error,
             });
             return;
         }
@@ -136,7 +133,7 @@ async function listStaffController(req, res) {
         sendError(res, 500, {
             code: 'STAFF_LIST_ERROR',
             message: 'Unexpected error while listing staff users.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }
@@ -165,6 +162,15 @@ async function createStaffManagementController(req, res) {
             sector: normalizeOptionalText(body.sector) ?? 'none',
             options,
         };
+        const incomingProvince = normalizeOptionalText(body.province);
+        const incomingDistrict = normalizeOptionalText(body.district);
+        const incomingMunicipality = normalizeOptionalText(body.municipality);
+        if (incomingProvince)
+            geographicArea.province = incomingProvince;
+        if (incomingDistrict)
+            geographicArea.district = incomingDistrict;
+        if (incomingMunicipality)
+            geographicArea.municipality = incomingMunicipality;
         if (shouldSpecifyLocation) {
             const incomingDesignations = body.geographic_designations;
             if (Array.isArray(incomingDesignations) && incomingDesignations.length > 0) {
@@ -177,6 +183,58 @@ async function createStaffManagementController(req, res) {
                 code: 'VALIDATION_ERROR',
                 message: 'Role is required.',
             });
+            return;
+        }
+        // Prevent privilege escalation on creation
+        if (roleType === 'super_admin' && req.user.role?.type !== 'super_admin') {
+            sendError(res, 403, {
+                code: 'FORBIDDEN',
+                message: 'Only super admins can create super admin accounts.',
+            });
+            return;
+        }
+        if (roleType === 'admin' && req.user.role?.type !== 'super_admin') {
+            sendError(res, 403, {
+                code: 'FORBIDDEN',
+                message: 'Only super admins can create admin accounts.',
+            });
+            return;
+        }
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+            const repo = (0, factory_1.createStaffRepository)();
+            const created = await repo.createStaff({
+                orgId: req.user.org_id,
+                email: String(body.email ?? ''),
+                firstName: String(body.first_name ?? ''),
+                lastName: String(body.last_name ?? ''),
+                password: String(body.password ?? ''),
+                role: roleType,
+                geographicArea: hasOwnKeys(geographicArea) ? geographicArea : null,
+                phoneNumber: normalizeOptionalText(body.phone_number) ?? null,
+                forcePasswordChange: body.force_password_change === true,
+            });
+            if (created.error || !created.data) {
+                const status = created.error?.code === 'EMAIL_EXISTS' ? 409 : 400;
+                sendError(res, status, {
+                    code: created.error?.code ?? 'CREATE_STAFF_FAILED',
+                    message: created.error?.message ?? 'Failed to create staff user.',
+                    details: process.env.NODE_ENV === 'production' ? undefined : created.error?.details,
+                });
+                return;
+            }
+            void activity_log_service_1.ActivityLogService.recordActivityLog({
+                orgId: req.user.org_id,
+                actorUserId: req.user.id,
+                actorName: `${req.user.first_name ?? ''} ${req.user.last_name ?? ''}`.trim() || undefined,
+                actorEmail: req.user.email,
+                action: 'staff.created',
+                entityType: 'staff',
+                entityId: String(created.data.id ?? ''),
+                entityLabel: String(created.data.full_name ?? created.data.email ?? ''),
+                description: `Created staff account for ${String(created.data.email ?? '')} with role ${roleType}.`,
+                metadata: { role: roleType },
+            });
+            res.status(201).json({ success: true, data: created.data });
             return;
         }
         const result = await userService.adminCreateStaff({
@@ -194,15 +252,13 @@ async function createStaffManagementController(req, res) {
             sendError(res, 400, {
                 code: result.error?.code ?? 'CREATE_STAFF_FAILED',
                 message: result.error?.message ?? 'Failed to create staff user.',
-                details: result.error?.details,
+                details: process.env.NODE_ENV === 'production' ? undefined : result.error?.details,
             });
             return;
         }
         if (body.force_password_change === true && result.data.auth_user_id) {
             await supabase_client_1.supabaseServer.auth.admin.updateUserById(result.data.auth_user_id, {
-                user_metadata: {
-                    force_password_change: true,
-                },
+                user_metadata: { force_password_change: true },
             });
         }
         const finalUser = await (0, profile_picture_service_1.attachSignedProfileUrls)(shapeStaffResponse(result.data.user));
@@ -212,7 +268,7 @@ async function createStaffManagementController(req, res) {
         sendError(res, 500, {
             code: 'CREATE_STAFF_ERROR',
             message: 'Unexpected error while creating staff user.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }
@@ -233,16 +289,32 @@ async function updateStaffManagementController(req, res) {
             });
             return;
         }
-        const existingQuery = supabase_client_1.supabaseServer.from('users').select('*').eq('id', targetUserId).maybeSingle();
-        const { data: existingUserRaw, error: existingError } = await existingQuery;
-        const existingUser = existingUserRaw;
-        if (existingError || !existingUser) {
-            sendError(res, 404, {
-                code: 'USER_NOT_FOUND',
-                message: 'Staff user not found.',
-                details: existingError,
-            });
-            return;
+        const isPg = (0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres';
+        const pgRepo = isPg ? (0, factory_1.createStaffRepository)() : null;
+        let existingUser = null;
+        if (isPg && pgRepo) {
+            const found = await pgRepo.findUserById(targetUserId);
+            if (found.error || !found.data) {
+                sendError(res, 404, { code: 'USER_NOT_FOUND', message: 'Staff user not found.' });
+                return;
+            }
+            existingUser = found.data;
+        }
+        else {
+            const { data: existingUserRaw, error: existingError } = await supabase_client_1.supabaseServer
+                .from('users')
+                .select('*')
+                .eq('id', targetUserId)
+                .maybeSingle();
+            if (existingError || !existingUserRaw) {
+                sendError(res, 404, {
+                    code: 'USER_NOT_FOUND',
+                    message: 'Staff user not found.',
+                    details: process.env.NODE_ENV === 'production' ? undefined : existingError,
+                });
+                return;
+            }
+            existingUser = existingUserRaw;
         }
         if (existingUser.org_id !== req.user.org_id) {
             sendError(res, 403, {
@@ -251,14 +323,16 @@ async function updateStaffManagementController(req, res) {
             });
             return;
         }
-        // Implement granular edit permissions
         const actorRole = req.user.role?.type || '';
         const targetRoleObj = typeof existingUser.role === 'string' ? existingUser.role : existingUser.role?.type;
         const targetRole = String(targetRoleObj || '');
         const isSelf = targetUserId === req.user.id;
         if (targetRole === 'super_admin') {
             if (!isSelf) {
-                sendError(res, 403, { code: 'PROTECTED_SUPER_ADMIN', message: 'You do not have permission to modify a super admin account.' });
+                sendError(res, 403, {
+                    code: 'PROTECTED_SUPER_ADMIN',
+                    message: 'You do not have permission to modify a super admin account.',
+                });
                 return;
             }
         }
@@ -273,70 +347,92 @@ async function updateStaffManagementController(req, res) {
             else if (actorRole === 'coordinator')
                 allowed = targetRole === 'stakeholder';
             if (!allowed) {
-                sendError(res, 403, { code: 'FORBIDDEN', message: 'You do not have permission to update this user.' });
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'You do not have permission to update this user.',
+                });
                 return;
             }
         }
         const body = req.body ?? {};
         const patch = {};
         const firstName = normalizeOptionalText(body.first_name);
-        if (firstName !== undefined) {
+        if (firstName !== undefined)
             patch.first_name = firstName;
-        }
         const lastName = normalizeOptionalText(body.last_name);
-        if (lastName !== undefined) {
+        if (lastName !== undefined)
             patch.last_name = lastName;
-        }
         const incomingEmail = normalizeOptionalText(body.email);
         if (incomingEmail !== undefined && incomingEmail.toLowerCase() !== String(existingUser.email).toLowerCase()) {
-            const authId = String(existingUser.auth_id ?? '');
-            if (!authId) {
-                sendError(res, 400, {
-                    code: 'USER_UPDATE_FAILED',
-                    message: 'Target user is missing auth_id and cannot update email.',
+            if (!isPg) {
+                const authId = String(existingUser.auth_id ?? '');
+                if (!authId) {
+                    sendError(res, 400, {
+                        code: 'USER_UPDATE_FAILED',
+                        message: 'Target user is missing auth_id and cannot update email.',
+                    });
+                    return;
+                }
+                const authResult = await supabase_client_1.supabaseServer.auth.admin.updateUserById(authId, {
+                    email: incomingEmail.toLowerCase(),
                 });
-                return;
-            }
-            const authResult = await supabase_client_1.supabaseServer.auth.admin.updateUserById(authId, {
-                email: incomingEmail.toLowerCase(),
-            });
-            if (authResult.error) {
-                sendError(res, 400, {
-                    code: 'AUTH_EMAIL_UPDATE_FAILED',
-                    message: 'Failed to update auth email.',
-                    details: authResult.error,
-                });
-                return;
+                if (authResult.error) {
+                    sendError(res, 400, {
+                        code: 'AUTH_EMAIL_UPDATE_FAILED',
+                        message: 'Failed to update auth email.',
+                        details: process.env.NODE_ENV === 'production' ? undefined : authResult.error,
+                    });
+                    return;
+                }
             }
             patch.email = incomingEmail.toLowerCase();
         }
         const incomingRole = normalizeOptionalText(body.role);
-        if (incomingRole !== undefined) {
+        if (incomingRole !== undefined && incomingRole !== targetRole) {
             if (isSelf) {
-                sendError(res, 403, { code: 'CANNOT_MODIFY_OWN_ROLE', message: 'You cannot modify your own role.' });
+                sendError(res, 403, {
+                    code: 'CANNOT_MODIFY_OWN_ROLE',
+                    message: 'You cannot modify your own role.',
+                });
                 return;
             }
             if (actorRole !== 'super_admin' && actorRole !== 'admin') {
-                sendError(res, 403, { code: 'FORBIDDEN', message: 'Only administrators can modify user roles.' });
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'Only administrators can modify user roles.',
+                });
                 return;
             }
-            if (actorRole === 'admin' && (incomingRole === 'admin' || incomingRole === 'super_admin' || targetRole === 'admin')) {
-                sendError(res, 403, { code: 'FORBIDDEN', message: 'Admins cannot assign admin roles or modify other admins.' });
+            if (actorRole === 'admin' &&
+                (incomingRole === 'admin' || incomingRole === 'super_admin' || targetRole === 'admin')) {
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'Admins cannot assign admin roles or modify other admins.',
+                });
                 return;
             }
             if (targetRole === 'super_admin') {
-                sendError(res, 403, { code: 'CANNOT_MODIFY_SUPER_ADMIN_ROLE', message: 'Super admin role cannot be modified.' });
+                sendError(res, 403, {
+                    code: 'CANNOT_MODIFY_SUPER_ADMIN_ROLE',
+                    message: 'Super admin role cannot be modified.',
+                });
                 return;
             }
             patch.role = buildRoleFromInput(incomingRole);
         }
         if (body.status !== undefined || body.is_active !== undefined) {
             if (isSelf) {
-                sendError(res, 403, { code: 'CANNOT_MODIFY_OWN_STATUS', message: 'You cannot modify your own active status.' });
+                sendError(res, 403, {
+                    code: 'CANNOT_MODIFY_OWN_STATUS',
+                    message: 'You cannot modify your own active status.',
+                });
                 return;
             }
             if (actorRole !== 'super_admin' && actorRole !== 'admin') {
-                sendError(res, 403, { code: 'FORBIDDEN', message: 'Only administrators can modify user active status.' });
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'Only administrators can modify user active status.',
+                });
                 return;
             }
             patch.is_active = body.status === 'active' || body.is_active === true;
@@ -371,13 +467,43 @@ async function updateStaffManagementController(req, res) {
             geographic.city = incomingArea;
             shouldPatchGeographic = true;
         }
-        const incomingDesignations = body.geographic_designations;
-        if (Array.isArray(incomingDesignations)) {
-            geographic.assigned_areas = incomingDesignations;
+        if (Array.isArray(body.geographic_designations)) {
+            geographic.assigned_areas = body.geographic_designations;
             shouldPatchGeographic = true;
         }
         if (shouldPatchGeographic) {
             patch.geographic_area = hasOwnKeys(geographic) ? geographic : null;
+        }
+        if (isPg && pgRepo) {
+            const updateRes = await pgRepo.updateStaff({
+                targetUserId,
+                orgId: req.user.org_id,
+                patch: patch,
+            });
+            if (updateRes.error || !updateRes.data) {
+                const status = updateRes.error?.code === 'EMAIL_EXISTS' ? 409 : 400;
+                sendError(res, status, {
+                    code: updateRes.error?.code ?? 'USER_UPDATE_FAILED',
+                    message: updateRes.error?.message ?? 'Failed to update staff user.',
+                });
+                return;
+            }
+            if (Object.keys(patch).length > 0) {
+                void activity_log_service_1.ActivityLogService.recordActivityLog({
+                    orgId: req.user.org_id,
+                    actorUserId: req.user.id,
+                    actorName: `${req.user.first_name ?? ''} ${req.user.last_name ?? ''}`.trim() || undefined,
+                    actorEmail: req.user.email,
+                    action: 'staff.updated',
+                    entityType: 'staff',
+                    entityId: targetUserId,
+                    entityLabel: String(updateRes.data.full_name ?? updateRes.data.email ?? targetUserId),
+                    description: `Updated staff profile for ${String(updateRes.data.email ?? targetUserId)}.`,
+                    metadata: { updated_fields: Object.keys(patch) },
+                });
+            }
+            res.status(200).json({ success: true, data: updateRes.data });
+            return;
         }
         if (Object.keys(patch).length === 0) {
             const finalUser = await (0, profile_picture_service_1.attachSignedProfileUrls)(shapeStaffResponse(existingUser));
@@ -396,7 +522,7 @@ async function updateStaffManagementController(req, res) {
             sendError(res, 400, {
                 code: 'USER_UPDATE_FAILED',
                 message: 'Failed to update staff user.',
-                details: updateError,
+                details: process.env.NODE_ENV === 'production' ? undefined : updateError,
             });
             return;
         }
@@ -407,7 +533,7 @@ async function updateStaffManagementController(req, res) {
         sendError(res, 500, {
             code: 'USER_UPDATE_ERROR',
             message: 'Unexpected error while updating staff user.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }
@@ -435,6 +561,70 @@ async function deleteStaffManagementController(req, res) {
             });
             return;
         }
+        const actorRole = req.user.role?.type || '';
+        if (actorRole !== 'super_admin' && actorRole !== 'admin') {
+            sendError(res, 403, {
+                code: 'FORBIDDEN',
+                message: 'Only administrators can delete staff accounts.',
+            });
+            return;
+        }
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+            const repo = (0, factory_1.createStaffRepository)();
+            const targetRes = await repo.findUserById(targetUserId);
+            if (targetRes.error || !targetRes.data) {
+                sendError(res, 404, { code: 'USER_NOT_FOUND', message: 'Staff user not found.' });
+                return;
+            }
+            if (targetRes.data.org_id !== req.user.org_id) {
+                sendError(res, 403, {
+                    code: 'UNAUTHORIZED_ACCESS',
+                    message: 'You do not have permission to access this resource. It belongs to another organization.',
+                });
+                return;
+            }
+            const targetRole = typeof targetRes.data.role === 'string'
+                ? targetRes.data.role
+                : String(targetRes.data.role?.type ?? '');
+            if (targetRole === 'super_admin') {
+                sendError(res, 403, {
+                    code: 'CANNOT_DELETE_SUPER_ADMIN',
+                    message: 'Super admin accounts cannot be deleted.',
+                });
+                return;
+            }
+            if (actorRole === 'admin' && targetRole === 'admin') {
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'Admins cannot delete other admin accounts.',
+                });
+                return;
+            }
+            const delRes = await repo.deleteStaff({
+                targetUserId,
+                orgId: req.user.org_id,
+            });
+            if (delRes.error || !delRes.data) {
+                sendError(res, 400, {
+                    code: delRes.error?.code ?? 'USER_DELETE_FAILED',
+                    message: delRes.error?.message ?? 'Failed to delete staff user.',
+                });
+                return;
+            }
+            void activity_log_service_1.ActivityLogService.recordActivityLog({
+                orgId: req.user.org_id,
+                actorUserId: req.user.id,
+                actorName: `${req.user.first_name ?? ''} ${req.user.last_name ?? ''}`.trim() || undefined,
+                actorEmail: req.user.email,
+                action: 'staff.deleted',
+                entityType: 'staff',
+                entityId: targetUserId,
+                entityLabel: targetRes.data.email,
+                description: `Deleted staff account ${targetRes.data.email}.`,
+            });
+            res.status(200).json({ success: true, data: delRes.data });
+            return;
+        }
         const { data: targetUserRaw, error: targetError } = await supabase_client_1.supabaseServer
             .from('users')
             .select('id, auth_id, org_id, role')
@@ -445,7 +635,7 @@ async function deleteStaffManagementController(req, res) {
             sendError(res, 404, {
                 code: 'USER_NOT_FOUND',
                 message: 'Staff user not found.',
-                details: targetError,
+                details: process.env.NODE_ENV === 'production' ? undefined : targetError,
             });
             return;
         }
@@ -456,19 +646,20 @@ async function deleteStaffManagementController(req, res) {
             });
             return;
         }
-        const actorRole = req.user.role?.type || '';
-        if (actorRole !== 'super_admin' && actorRole !== 'admin') {
-            sendError(res, 403, { code: 'FORBIDDEN', message: 'Only administrators can delete staff accounts.' });
-            return;
-        }
         const targetRoleObj = typeof targetUser.role === 'string' ? targetUser.role : targetUser.role?.type;
         const targetRole = String(targetRoleObj || '');
         if (targetRole === 'super_admin') {
-            sendError(res, 403, { code: 'CANNOT_DELETE_SUPER_ADMIN', message: 'Super admin accounts cannot be deleted.' });
+            sendError(res, 403, {
+                code: 'CANNOT_DELETE_SUPER_ADMIN',
+                message: 'Super admin accounts cannot be deleted.',
+            });
             return;
         }
         if (actorRole === 'admin' && targetRole === 'admin') {
-            sendError(res, 403, { code: 'FORBIDDEN', message: 'Admins cannot delete other admin accounts.' });
+            sendError(res, 403, {
+                code: 'FORBIDDEN',
+                message: 'Admins cannot delete other admin accounts.',
+            });
             return;
         }
         const authId = String(targetUser.auth_id ?? '');
@@ -484,7 +675,7 @@ async function deleteStaffManagementController(req, res) {
             sendError(res, 400, {
                 code: 'AUTH_DELETE_FAILED',
                 message: 'Failed to delete auth user.',
-                details: authDelete.error,
+                details: process.env.NODE_ENV === 'production' ? undefined : authDelete.error,
             });
             return;
         }
@@ -494,7 +685,7 @@ async function deleteStaffManagementController(req, res) {
         sendError(res, 500, {
             code: 'USER_DELETE_ERROR',
             message: 'Unexpected error while deleting staff user.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }

@@ -5,7 +5,11 @@ const staffRoleSchema = z
   .trim()
   .min(1, 'Role is required');
 
-const sectorSchema = z.enum(['LGU', 'NON-LGU', 'Others', 'none']);
+const sectorSchema = z
+  .string()
+  .trim()
+  .min(1, 'Sector cannot be empty')
+  .max(80, 'Sector must not exceed 80 characters');
 
 const optionalText = z
   .string()

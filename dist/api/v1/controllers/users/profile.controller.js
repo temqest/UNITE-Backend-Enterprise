@@ -2,7 +2,11 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getProfileController = getProfileController;
 exports.updateProfileController = updateProfileController;
+const database_config_1 = require("../../../../config/database.config");
+const factory_1 = require("../../../../repositories/factory");
+const staff_pg_repository_1 = require("../../../../repositories/aws-postgres/staff.pg.repository");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
+const rbac_constants_1 = require("../../../../services/auth/rbac.constants");
 const profile_picture_service_1 = require("../../../../services/users/profile-picture.service");
 const users_1 = require("../../validators/users");
 function sendError(res, statusCode, error) {
@@ -24,28 +28,33 @@ async function getProfileController(req, res) {
         const userIdFromRequest = req.params?.userId ??
             (typeof req.query?.userId === 'string' ? req.query.userId : undefined);
         const validation = (0, users_1.validateGetProfile)({ userId: userIdFromRequest });
-        if (!validation.success) {
+        if (!validation.success || !validation.data) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
                 message: 'Invalid profile request.',
-                details: validation.error,
+                details: validation.success ? undefined : validation.error,
             });
             return;
         }
-        const getProfileData = validation.data;
-        if (!getProfileData) {
-            sendError(res, 400, {
-                code: 'VALIDATION_ERROR',
-                message: 'Invalid profile request.',
-            });
-            return;
-        }
-        const targetUserId = getProfileData.userId ?? req.user.id;
+        const targetUserId = validation.data.userId ?? req.user.id;
         if (targetUserId !== req.user.id && !isAdminLike(req.user)) {
             sendError(res, 403, {
                 code: 'FORBIDDEN',
                 message: 'You can only access your own profile.',
             });
+            return;
+        }
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+            const repo = (0, factory_1.createStaffRepository)();
+            const result = await repo.findUserById(targetUserId, req.user.org_id);
+            if (result.error || !result.data) {
+                sendError(res, 404, {
+                    code: 'PROFILE_NOT_FOUND',
+                    message: 'Profile not found.',
+                });
+                return;
+            }
+            res.status(200).json({ success: true, data: (0, staff_pg_repository_1.shapePgStaffRow)(result.data) });
             return;
         }
         let query = supabase_client_1.supabaseServer.from('users').select('*').eq('id', targetUserId);
@@ -57,7 +66,7 @@ async function getProfileController(req, res) {
             sendError(res, 404, {
                 code: 'PROFILE_NOT_FOUND',
                 message: 'Profile not found.',
-                details: error,
+                details: process.env.NODE_ENV === 'production' ? undefined : error,
             });
             return;
         }
@@ -68,7 +77,7 @@ async function getProfileController(req, res) {
         sendError(res, 500, {
             code: 'GET_PROFILE_ERROR',
             message: 'Unexpected error while fetching profile.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }
@@ -82,22 +91,15 @@ async function updateProfileController(req, res) {
             return;
         }
         const validation = (0, users_1.validateProfileUpdate)(req.body ?? {});
-        if (!validation.success) {
+        if (!validation.success || !validation.data) {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
                 message: 'Invalid profile update payload.',
-                details: validation.error,
+                details: validation.success ? undefined : validation.error,
             });
             return;
         }
         const updateData = validation.data;
-        if (!updateData) {
-            sendError(res, 400, {
-                code: 'VALIDATION_ERROR',
-                message: 'Invalid profile update payload.',
-            });
-            return;
-        }
         const targetUserId = req.params?.userId ?? req.user.id;
         if (targetUserId !== req.user.id && !isAdminLike(req.user)) {
             sendError(res, 403, {
@@ -107,12 +109,10 @@ async function updateProfileController(req, res) {
             return;
         }
         const patch = {};
-        if (updateData.firstName !== undefined) {
+        if (updateData.firstName !== undefined)
             patch.first_name = updateData.firstName;
-        }
-        if (updateData.lastName !== undefined) {
+        if (updateData.lastName !== undefined)
             patch.last_name = updateData.lastName;
-        }
         if (updateData.geographicArea !== undefined) {
             patch.geographic_area =
                 updateData.geographicArea === null ? null : { city: updateData.geographicArea };
@@ -125,10 +125,35 @@ async function updateProfileController(req, res) {
                 });
                 return;
             }
+            if (targetUserId === req.user.id) {
+                sendError(res, 403, {
+                    code: 'CANNOT_MODIFY_OWN_ROLE',
+                    message: 'You cannot modify your own role.',
+                });
+                return;
+            }
+            const canonical = (0, rbac_constants_1.resolveCanonicalRole)(updateData.role);
             patch.role = {
                 type: updateData.role,
-                permissions: updateData.role === 'admin' ? ['*'] : [],
+                permissions: [...(rbac_constants_1.ROLE_DEFAULT_PERMISSIONS[canonical] ?? [])],
             };
+        }
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres' && req.user.org_id) {
+            const repo = (0, factory_1.createStaffRepository)();
+            const result = await repo.updateStaff({
+                targetUserId,
+                orgId: req.user.org_id,
+                patch: patch,
+            });
+            if (result.error || !result.data) {
+                sendError(res, result.error?.code === 'USER_NOT_FOUND' ? 404 : 400, {
+                    code: result.error?.code ?? 'PROFILE_UPDATE_FAILED',
+                    message: result.error?.message ?? 'Failed to update profile.',
+                });
+                return;
+            }
+            res.status(200).json({ success: true, data: result.data });
+            return;
         }
         const usersTable = supabase_client_1.supabaseServer.from('users');
         let query = usersTable.update(patch).eq('id', targetUserId);
@@ -140,7 +165,7 @@ async function updateProfileController(req, res) {
             sendError(res, 400, {
                 code: 'PROFILE_UPDATE_FAILED',
                 message: 'Failed to update profile.',
-                details: error,
+                details: process.env.NODE_ENV === 'production' ? undefined : error,
             });
             return;
         }
@@ -151,7 +176,7 @@ async function updateProfileController(req, res) {
         sendError(res, 500, {
             code: 'UPDATE_PROFILE_ERROR',
             message: 'Unexpected error while updating profile.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }

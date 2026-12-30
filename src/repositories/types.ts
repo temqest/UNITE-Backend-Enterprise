@@ -212,6 +212,7 @@ export interface ActivityLogQueryParams {
   actorUserId?: string;
   dateFrom?: string;
   dateTo?: string;
+  search?: string;
   page: number;
   limit: number;
 }

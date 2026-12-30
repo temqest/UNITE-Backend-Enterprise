@@ -1,20 +1,30 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.uploadProfilePictureController = uploadProfilePictureController;
 exports.deleteProfilePictureController = deleteProfilePictureController;
+const crypto_1 = __importDefault(require("crypto"));
+const sharp_1 = __importDefault(require("sharp"));
+const database_config_1 = require("../../../../config/database.config");
+const factory_1 = require("../../../../repositories/factory");
 const supabase_client_1 = require("../../../../lib/supabase/supabase.client");
 const profile_picture_service_1 = require("../../../../services/users/profile-picture.service");
 function sendError(res, statusCode, error) {
     res.status(statusCode).json({ success: false, error });
 }
-function isAdminLike(user) {
-    const roleType = user.role?.type ?? '';
-    return roleType === 'admin' || roleType === 'super_admin';
-}
-function hasUsersInvitePermission(user) {
-    if (isAdminLike(user))
+function canEditProfilePicture(actor, targetUserId, targetRole) {
+    const actorRole = actor.role?.type ?? '';
+    if (targetUserId === actor.id)
         return true;
-    return user.role?.permissions?.includes('users.invite') ?? false;
+    if (actorRole === 'super_admin')
+        return true;
+    if (actorRole === 'admin')
+        return targetRole !== 'admin' && targetRole !== 'super_admin';
+    if (actorRole === 'coordinator')
+        return targetRole === 'stakeholder';
+    return false;
 }
 async function uploadProfilePictureController(req, res) {
     try {
@@ -26,14 +36,91 @@ async function uploadProfilePictureController(req, res) {
             return;
         }
         const targetUserId = req.params?.id;
-        if (!targetUserId) {
+        if (!targetUserId || typeof targetUserId !== 'string') {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
                 message: 'User ID is required.',
             });
             return;
         }
-        // Fetch target user to check permissions
+        if (!req.file) {
+            sendError(res, 400, {
+                code: 'VALIDATION_ERROR',
+                message: 'No file provided.',
+            });
+            return;
+        }
+        const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
+        if (!allowedMimeTypes.includes(req.file.mimetype)) {
+            sendError(res, 400, {
+                code: 'VALIDATION_ERROR',
+                message: 'Only JPG, PNG, or WebP images are allowed.',
+            });
+            return;
+        }
+        if (req.file.size > 5 * 1024 * 1024) {
+            sendError(res, 400, {
+                code: 'VALIDATION_ERROR',
+                message: 'Image must be under 5 MB.',
+            });
+            return;
+        }
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+            const repo = (0, factory_1.createStaffRepository)();
+            const targetRes = await repo.findUserById(targetUserId);
+            if (targetRes.error || !targetRes.data) {
+                sendError(res, 404, { code: 'USER_NOT_FOUND', message: 'User not found.' });
+                return;
+            }
+            if (targetRes.data.org_id !== req.user.org_id) {
+                sendError(res, 403, {
+                    code: 'UNAUTHORIZED_ACCESS',
+                    message: 'You do not have permission to access this resource. It belongs to another organization.',
+                });
+                return;
+            }
+            const targetRole = typeof targetRes.data.role === 'string'
+                ? targetRes.data.role
+                : String(targetRes.data.role?.type ?? '');
+            if (!canEditProfilePicture(req.user, targetUserId, targetRole)) {
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'You do not have permission to update this profile.',
+                });
+                return;
+            }
+            let processedBuffer;
+            try {
+                processedBuffer = await (0, sharp_1.default)(req.file.buffer)
+                    .resize(256, 256, { fit: 'cover', withoutEnlargement: true })
+                    .webp({ quality: 80 })
+                    .toBuffer();
+            }
+            catch {
+                sendError(res, 400, {
+                    code: 'INVALID_IMAGE',
+                    message: 'The provided file is not a valid image or could not be processed.',
+                });
+                return;
+            }
+            const dataUrl = `data:image/webp;base64,${processedBuffer.toString('base64')}`;
+            const logicalPath = `orgs/${req.user.org_id}/users/${targetUserId}/avatar-${Date.now()}-${crypto_1.default.randomBytes(4).toString('hex')}.webp`;
+            const updateRes = await repo.updateProfilePicture({
+                userId: targetUserId,
+                orgId: req.user.org_id,
+                path: logicalPath,
+                dataUrl,
+            });
+            if (updateRes.error || !updateRes.data) {
+                sendError(res, 400, {
+                    code: updateRes.error?.code ?? 'UPLOAD_FAILED',
+                    message: updateRes.error?.message ?? 'Failed to save profile picture.',
+                });
+                return;
+            }
+            res.status(200).json({ success: true, data: updateRes.data });
+            return;
+        }
         const { data: targetUser, error: targetError } = await supabase_client_1.supabaseServer
             .from('users')
             .select('id, org_id, role')
@@ -50,48 +137,11 @@ async function uploadProfilePictureController(req, res) {
             });
             return;
         }
-        const actorRole = req.user.role?.type ?? '';
         const targetRoleObj = typeof targetUser.role === 'string' ? targetUser.role : targetUser.role?.type;
-        const targetRole = String(targetRoleObj ?? '');
-        const isSelf = targetUserId === req.user.id;
-        let allowed = false;
-        if (isSelf)
-            allowed = true;
-        else if (actorRole === 'super_admin')
-            allowed = true;
-        else if (actorRole === 'admin')
-            allowed = targetRole !== 'admin' && targetRole !== 'super_admin';
-        else if (actorRole === 'coordinator')
-            allowed = targetRole === 'stakeholder';
-        if (!allowed) {
+        if (!canEditProfilePicture(req.user, targetUserId, String(targetRoleObj ?? ''))) {
             sendError(res, 403, {
                 code: 'FORBIDDEN',
                 message: 'You do not have permission to update this profile.',
-            });
-            return;
-        }
-        if (!req.file) {
-            sendError(res, 400, {
-                code: 'VALIDATION_ERROR',
-                message: 'No file provided.',
-            });
-            return;
-        }
-        // Validate mime type (just in case multer didn't catch it or we didn't set fileFilter)
-        const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
-        if (!allowedMimeTypes.includes(req.file.mimetype)) {
-            sendError(res, 400, {
-                code: 'VALIDATION_ERROR',
-                message: 'Only JPG, PNG, or WebP images are allowed.',
-            });
-            return;
-        }
-        // Validate size manually just in case
-        const maxSize = 5 * 1024 * 1024; // 5MB
-        if (req.file.size > maxSize) {
-            sendError(res, 400, {
-                code: 'VALIDATION_ERROR',
-                message: 'Image must be under 5 MB.',
             });
             return;
         }
@@ -104,11 +154,10 @@ async function uploadProfilePictureController(req, res) {
         res.status(200).json({ success: true, data: finalData });
     }
     catch (error) {
-        console.error('uploadProfilePictureController error:', error);
         sendError(res, 500, {
             code: 'UPLOAD_ERROR',
             message: 'Unable to upload profile picture. Please try again.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }
@@ -122,14 +171,51 @@ async function deleteProfilePictureController(req, res) {
             return;
         }
         const targetUserId = req.params?.id;
-        if (!targetUserId) {
+        if (!targetUserId || typeof targetUserId !== 'string') {
             sendError(res, 400, {
                 code: 'VALIDATION_ERROR',
                 message: 'User ID is required.',
             });
             return;
         }
-        // Fetch target user to check permissions
+        if ((0, database_config_1.getDatabaseConfig)().provider === 'aws_postgres') {
+            const repo = (0, factory_1.createStaffRepository)();
+            const targetRes = await repo.findUserById(targetUserId);
+            if (targetRes.error || !targetRes.data) {
+                sendError(res, 404, { code: 'USER_NOT_FOUND', message: 'User not found.' });
+                return;
+            }
+            if (targetRes.data.org_id !== req.user.org_id) {
+                sendError(res, 403, {
+                    code: 'UNAUTHORIZED_ACCESS',
+                    message: 'You do not have permission to access this resource. It belongs to another organization.',
+                });
+                return;
+            }
+            const targetRole = typeof targetRes.data.role === 'string'
+                ? targetRes.data.role
+                : String(targetRes.data.role?.type ?? '');
+            if (!canEditProfilePicture(req.user, targetUserId, targetRole)) {
+                sendError(res, 403, {
+                    code: 'FORBIDDEN',
+                    message: 'You do not have permission to update this profile.',
+                });
+                return;
+            }
+            const delRes = await repo.deleteProfilePicture({
+                userId: targetUserId,
+                orgId: req.user.org_id,
+            });
+            if (delRes.error || !delRes.data) {
+                sendError(res, 400, {
+                    code: delRes.error?.code ?? 'DELETE_FAILED',
+                    message: delRes.error?.message ?? 'Failed to delete profile picture.',
+                });
+                return;
+            }
+            res.status(200).json({ success: true, data: delRes.data });
+            return;
+        }
         const { data: targetUser, error: targetError } = await supabase_client_1.supabaseServer
             .from('users')
             .select('id, org_id, role')
@@ -146,20 +232,8 @@ async function deleteProfilePictureController(req, res) {
             });
             return;
         }
-        const actorRole = req.user.role?.type ?? '';
         const targetRoleObj = typeof targetUser.role === 'string' ? targetUser.role : targetUser.role?.type;
-        const targetRole = String(targetRoleObj ?? '');
-        const isSelf = targetUserId === req.user.id;
-        let allowed = false;
-        if (isSelf)
-            allowed = true;
-        else if (actorRole === 'super_admin')
-            allowed = true;
-        else if (actorRole === 'admin')
-            allowed = targetRole !== 'admin' && targetRole !== 'super_admin';
-        else if (actorRole === 'coordinator')
-            allowed = targetRole === 'stakeholder';
-        if (!allowed) {
+        if (!canEditProfilePicture(req.user, targetUserId, String(targetRoleObj ?? ''))) {
             sendError(res, 403, {
                 code: 'FORBIDDEN',
                 message: 'You do not have permission to update this profile.',
@@ -175,11 +249,10 @@ async function deleteProfilePictureController(req, res) {
         res.status(200).json({ success: true, data: finalData });
     }
     catch (error) {
-        console.error('deleteProfilePictureController error:', error);
         sendError(res, 500, {
             code: 'DELETE_ERROR',
             message: 'Unable to delete profile picture. Please try again.',
-            details: error,
+            details: process.env.NODE_ENV === 'production' ? undefined : error,
         });
     }
 }
