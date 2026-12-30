@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { EventService } from '../../../../services/events/event.service';
 import type { EventActorContext, EventFilter } from '../../../../services/events/event.types';
 import type { EventCreateInput, EventStatus, EventUpdateInput } from '../../../../models/events/types';
+import { getDatabaseConfig } from '../../../../config/database.config';
+import { createDashboardReadRepository } from '../../../../repositories/factory';
 import { supabaseServer } from '../../../../lib/supabase/supabase.client';
 
 interface UserRole {
@@ -264,6 +266,31 @@ export async function getEventsController(req: Request, res: Response): Promise<
       limit: typeof query.limit === 'string' ? Number(query.limit) : undefined,
       offset: typeof query.offset === 'string' ? Number(query.offset) : undefined,
     };
+
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createDashboardReadRepository();
+      const pgResult = await repo.listEvents({
+        orgId: user.org_id!,
+        includePublic: false,
+        limit: filter.limit,
+        statuses: filter.statuses,
+        types: filter.types,
+        fromDate: filter.from_date,
+        toDate: filter.to_date,
+      });
+
+      if (pgResult.error || !pgResult.data) {
+        sendError(res, 400, {
+          code: pgResult.error?.code ?? 'EVENT_LIST_FAILED',
+          message: pgResult.error?.message ?? 'Failed to fetch events.',
+          details: pgResult.error?.details,
+        });
+        return;
+      }
+
+      res.status(200).json({ success: true, data: pgResult.data });
+      return;
+    }
 
     const actor = toActor(user);
     const result = await eventService.listEvents(actor, filter);

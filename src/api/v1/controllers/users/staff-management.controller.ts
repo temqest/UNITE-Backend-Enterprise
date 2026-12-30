@@ -1,3 +1,5 @@
+import { getDatabaseConfig } from '../../../../config/database.config';
+import { createDashboardReadRepository } from '../../../../repositories/factory';
 import { supabaseServer } from '../../../../lib/supabase/supabase.client';
 import { UserService } from '../../../../services/users/user.service';
 import { notificationService } from '../../../../services/notifications/notification.service';
@@ -130,6 +132,30 @@ export async function listStaffController(req: Request, res: Response): Promise<
 
     const roleFilter = normalizeOptionalText(req.query?.role);
     const search = normalizeOptionalText(req.query?.search);
+
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createDashboardReadRepository();
+      const pgResult = await repo.listStaff({
+        orgId: req.user.org_id,
+        excludeUserId: req.user.id,
+        requesterRole: req.user.role?.type,
+        roleFilter: roleFilter ?? undefined,
+        search: search ?? undefined,
+      });
+
+      if (pgResult.error || !pgResult.data) {
+        sendError(res, 400, {
+          code: pgResult.error?.code ?? 'STAFF_LIST_FAILED',
+          message: pgResult.error?.message ?? 'Failed to list staff users.',
+          details: pgResult.error?.details,
+        });
+        return;
+      }
+
+      const users = pgResult.data.map((user) => shapeStaffResponse(user as UserRowLike));
+      res.status(200).json({ success: true, data: users });
+      return;
+    }
 
     let query = supabaseServer
       .from('users')

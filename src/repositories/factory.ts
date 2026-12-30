@@ -1,16 +1,31 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getDatabaseConfig } from '../config/database.config';
+import { PostgresActivityLogRepository } from './aws-postgres/activity-log.pg.repository';
 import { LocalPostgresAuthIdentityProvider } from './aws-postgres/auth-identity.local.provider';
+import { PostgresDashboardReadRepository } from './aws-postgres/dashboard-read.pg.repository';
 import { PostgresFacilityRegistrationRepository } from './aws-postgres/facility-registration.pg.repository';
+import { PostgresInventoryRepository } from './aws-postgres/inventory.pg.repository';
 import { PostgresWaitlistRepository } from './aws-postgres/waitlist.pg.repository';
+import { SupabaseActivityLogRepository } from './supabase/activity-log.supabase.repository';
 import { SupabaseAuthIdentityProvider } from './supabase/auth-identity.supabase.provider';
 import { SupabaseFacilityRegistrationRepository } from './supabase/facility-registration.supabase.repository';
+import { SupabaseInventoryRepository } from './supabase/inventory.supabase.repository';
 import { SupabaseWaitlistRepository } from './supabase/waitlist.supabase.repository';
 import type {
+  ActivityLogRepository,
   AuthIdentityProvider,
+  DashboardReadRepository,
   FacilityRegistrationRepository,
+  InventoryRepository,
   WaitlistRepository,
 } from './types';
+
+function resolveSupabaseClient(supabaseClient?: SupabaseClient): SupabaseClient {
+  return (
+    supabaseClient ??
+    (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient)
+  );
+}
 
 export function createWaitlistRepository(supabaseClient?: SupabaseClient): WaitlistRepository {
   const config = getDatabaseConfig();
@@ -18,8 +33,7 @@ export function createWaitlistRepository(supabaseClient?: SupabaseClient): Waitl
     return new PostgresWaitlistRepository();
   }
 
-  const client = supabaseClient ?? (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient);
-  return new SupabaseWaitlistRepository(client);
+  return new SupabaseWaitlistRepository(resolveSupabaseClient(supabaseClient));
 }
 
 export function createFacilityRegistrationRepository(
@@ -30,8 +44,7 @@ export function createFacilityRegistrationRepository(
     return new PostgresFacilityRegistrationRepository();
   }
 
-  const client = supabaseClient ?? (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient);
-  return new SupabaseFacilityRegistrationRepository(client);
+  return new SupabaseFacilityRegistrationRepository(resolveSupabaseClient(supabaseClient));
 }
 
 export function createAuthIdentityProvider(
@@ -42,6 +55,29 @@ export function createAuthIdentityProvider(
     return new LocalPostgresAuthIdentityProvider();
   }
 
-  const client = supabaseClient ?? (require('../lib/supabase/supabase.client').supabaseServer as SupabaseClient);
-  return new SupabaseAuthIdentityProvider(client);
+  return new SupabaseAuthIdentityProvider(resolveSupabaseClient(supabaseClient));
+}
+
+export function createInventoryRepository(supabaseClient?: SupabaseClient): InventoryRepository {
+  const config = getDatabaseConfig();
+  if (config.provider === 'aws_postgres') {
+    return new PostgresInventoryRepository();
+  }
+
+  return new SupabaseInventoryRepository(resolveSupabaseClient(supabaseClient));
+}
+
+export function createActivityLogRepository(
+  supabaseClient?: SupabaseClient
+): ActivityLogRepository {
+  const config = getDatabaseConfig();
+  if (config.provider === 'aws_postgres') {
+    return new PostgresActivityLogRepository();
+  }
+
+  return new SupabaseActivityLogRepository(resolveSupabaseClient(supabaseClient));
+}
+
+export function createDashboardReadRepository(): DashboardReadRepository {
+  return new PostgresDashboardReadRepository();
 }

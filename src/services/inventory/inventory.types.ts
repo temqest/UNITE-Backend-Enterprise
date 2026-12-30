@@ -17,6 +17,8 @@ export interface BloodTypeInventoryCard {
   blood_type: BloodType;
   current_stock: number;
   min_threshold: number;
+  system_min_threshold: number;
+  is_custom_threshold: boolean;
   fill_ratio: number;
   status: InventoryHealthStatus;
   last_updated: string | null;
@@ -96,6 +98,14 @@ export interface InventoryBatchTransactionResult {
   success_count: number;
   error_count: number;
   errors: Array<{ index: number; code: string; message: string }>;
+}
+
+export type InventoryThresholdsMap = Partial<Record<BloodType, number>>;
+
+export interface UpdateInventoryThresholdsInput {
+  org_id: string;
+  updated_by_user_id: string;
+  thresholds: InventoryThresholdsMap;
 }
 
 export function toInventoryError(code: string, message: string, details?: unknown): InventoryServiceError {

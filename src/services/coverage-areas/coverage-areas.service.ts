@@ -1,3 +1,5 @@
+import { getDatabaseConfig } from '../../config/database.config';
+import { createDashboardReadRepository } from '../../repositories/factory';
 import { supabaseServer as supabase } from '../../lib/supabase/supabase.client';
 import { CoverageAreaRow } from '../../models/coverage_areas/types';
 import { ApiError } from '../../lib/async-handler';
@@ -6,6 +8,15 @@ import { ActivityLogService } from '../activity-logs/activity-log.service';
 
 export class CoverageAreasService {
   async listCoverageAreas(orgId: string, filters: { status?: string; area_type?: string; search?: string }) {
+    if (getDatabaseConfig().provider === 'aws_postgres') {
+      const repo = createDashboardReadRepository();
+      const pgResult = await repo.listCoverageAreas(orgId, filters);
+      if (pgResult.error || !pgResult.data) {
+        throw new ApiError(500, 'COVERAGE_AREA_FETCH_FAILED', pgResult.error?.message ?? 'Failed to load coverage areas.');
+      }
+      return pgResult.data as unknown as CoverageAreaRow[];
+    }
+
     let query = supabase.from('organization_coverage_areas').select('*').eq('org_id', orgId);
 
     if (filters.status) {
