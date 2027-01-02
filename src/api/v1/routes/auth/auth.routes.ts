@@ -4,6 +4,10 @@ import { logoutController } from '../../controllers/auth/logout.controller';
 import { meController } from '../../controllers/auth/me.controller';
 import { refreshController } from '../../controllers/auth/refresh.controller';
 import { completeGoogleSignupController, exchangeGoogleSessionController } from '../../controllers/auth/google.controller';
+import {
+  cognitoGoogleCallbackController,
+  getCognitoGoogleUrlController,
+} from '../../controllers/auth/cognito.controller';
 import { resendOtpController } from '../../controllers/auth/resend-otp.controller';
 import { verifyOtpController } from '../../controllers/auth/verify-otp.controller';
 import { changePasswordController, forgotPasswordController } from '../../controllers/auth/password.controller';
@@ -47,6 +51,8 @@ const authRouter = Router();
 
 authRouter.post('/login', authLoginRateLimiter, validateMiddleware(toValidator(validateLogin)), asyncHandler(loginController as any));
 authRouter.post('/refresh', asyncHandler(refreshController as any));
+authRouter.get('/cognito/url', authLoginRateLimiter, asyncHandler(getCognitoGoogleUrlController as any));
+authRouter.post('/cognito/callback', authLoginRateLimiter, asyncHandler(cognitoGoogleCallbackController as any));
 authRouter.post('/google/exchange', authLoginRateLimiter, asyncHandler(exchangeGoogleSessionController as any));
 authRouter.post('/google/complete-signup', authLoginRateLimiter, asyncHandler(completeGoogleSignupController as any));
 authRouter.post('/verify-otp', authOtpRateLimiter, validateMiddleware(toValidator(validateVerifyOtp)), asyncHandler(verifyOtpController as any));
