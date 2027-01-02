@@ -57,7 +57,12 @@ export function isS3ObjectKey(value: unknown): value is string {
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:')) {
     return false;
   }
-  return trimmed.startsWith('orgs/') || trimmed.startsWith('events/') || trimmed.startsWith('users/');
+  return (
+    trimmed.startsWith('orgs/') ||
+    trimmed.startsWith('events/') ||
+    trimmed.startsWith('users/') ||
+    trimmed.startsWith('requisitions/')
+  );
 }
 
 export async function uploadObjectToS3(input: {
@@ -115,6 +120,28 @@ export async function getPresignedDownloadUrl(
       Key: key,
     }),
     { expiresIn: expiresInSeconds }
+  );
+}
+
+export async function getPresignedUploadUrl(input: {
+  key: string;
+  contentType: string;
+  expiresInSeconds?: number;
+}): Promise<string> {
+  const bucket = getS3BucketName();
+  if (!bucket) {
+    throw new Error('S3_BUCKET_NAME is not configured.');
+  }
+
+  const client = getS3Client();
+  return getSignedUrl(
+    client,
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: input.key,
+      ContentType: input.contentType,
+    }),
+    { expiresIn: input.expiresInSeconds ?? 600 }
   );
 }
 

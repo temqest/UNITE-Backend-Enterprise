@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BLOOD_TYPES } from '../../../../models/inventory/types';
 import {
+  BLOCK_TYPES,
   BLOOD_COMPONENTS,
   PAYMENT_METHODS,
   REQUESTER_CATEGORIES,
@@ -38,6 +39,52 @@ const BaseRequisitionSchema = z.object({
 export const CreatePublicRequisitionSchema = BaseRequisitionSchema.extend({
   paymentMethod: z.enum(PAYMENT_METHODS).default('onsite'),
   website: z.string().max(0, 'Invalid submission').optional(),
+  formStartedAt: z.coerce.number().int().positive().optional(),
+  turnstileToken: z.string().trim().max(2048).optional(),
+  proofDocumentKey: z
+    .string()
+    .trim()
+    .regex(/^requisitions\/proofs\/[a-zA-Z0-9._-]+$/, 'Invalid proof document key')
+    .optional(),
+  proofDocumentFilename: z.string().trim().max(200).optional(),
+  proofDocumentContentType: z
+    .enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf'])
+    .optional(),
+});
+
+export const RequestProofUploadUrlSchema = z.object({
+  filename: z.string().trim().min(1).max(200),
+  contentType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']),
+  sizeBytes: z.coerce.number().int().min(1).max(10 * 1024 * 1024),
+});
+
+export const VerifyRequisitionOtpSchema = z.object({
+  referenceCode: z
+    .string()
+    .trim()
+    .regex(/^REQ-\d{4}-[A-Z0-9]{4,8}$/i, 'Invalid requisition reference code format'),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Verification code must be 6 digits'),
+});
+
+export const ResendRequisitionOtpSchema = z.object({
+  referenceCode: z
+    .string()
+    .trim()
+    .regex(/^REQ-\d{4}-[A-Z0-9]{4,8}$/i, 'Invalid requisition reference code format'),
+});
+
+export const CreateBlocklistEntrySchema = z.object({
+  blockType: z.enum(BLOCK_TYPES),
+  blockValue: z.string().trim().min(3).max(200),
+  reason: z.string().trim().min(3).max(500),
+  expiresAt: z.string().datetime().optional().nullable(),
+});
+
+export const BlocklistIdParamSchema = z.object({
+  id: z.string().uuid('Invalid blocklist entry ID'),
 });
 
 export const CreateStaffRequisitionSchema = BaseRequisitionSchema.extend({
@@ -79,6 +126,8 @@ export const RequisitionIdParamSchema = z.object({
 });
 
 export type CreatePublicRequisitionInput = z.infer<typeof CreatePublicRequisitionSchema>;
+export type RequestProofUploadUrlInput = z.infer<typeof RequestProofUploadUrlSchema>;
+export type CreateBlocklistEntryInput = z.infer<typeof CreateBlocklistEntrySchema>;
 export type CreateStaffRequisitionInput = z.infer<typeof CreateStaffRequisitionSchema>;
 export type ListRequisitionsQuery = z.infer<typeof ListRequisitionsQuerySchema>;
 export type TransitionRequisitionInput = z.infer<typeof TransitionRequisitionSchema>;

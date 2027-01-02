@@ -8,13 +8,18 @@ import type {
   FacilityBloodStock,
   ListRequisitionsFilter,
   ParticipatingFacility,
+  RequisitionAbuseSignals,
+  RequisitionBlocklistEntry,
+  RequisitionBlockType,
   RequisitionRepository,
   RequisitionStatus,
   RequisitionTimelineEvent,
   TransitionRequisitionDbInput,
+  VerificationStatus,
 } from '../../models/requisitions/types';
 
 const ALLOWED_TRANSITIONS: Record<RequisitionStatus, RequisitionStatus[]> = {
+  pending_verification: ['pending_review', 'declined'],
   pending_review: ['approved_reserved', 'declined'],
   approved_reserved: ['ready_for_release', 'dispatched_fulfilled', 'declined'],
   ready_for_release: ['dispatched_fulfilled', 'declined'],
@@ -93,6 +98,23 @@ function mapRequisitionRow(
         ? Number(row.processing_fee_total)
         : undefined,
     paymentRef: row.payment_ref ? String(row.payment_ref) : undefined,
+    requesterUserId: row.requester_user_id ? String(row.requester_user_id) : null,
+    requesterIpHash: row.requester_ip_hash ? String(row.requester_ip_hash) : null,
+    verificationStatus: (row.verification_status
+      ? String(row.verification_status)
+      : 'unverified') as VerificationStatus,
+    proofDocumentKey: row.proof_document_key ? String(row.proof_document_key) : null,
+    proofDocumentFilename: row.proof_document_filename
+      ? String(row.proof_document_filename)
+      : null,
+    proofDocumentContentType: row.proof_document_content_type
+      ? String(row.proof_document_content_type)
+      : null,
+    riskScore:
+      row.risk_score !== null && row.risk_score !== undefined ? Number(row.risk_score) : 0,
+    riskFlags: Array.isArray(row.risk_flags)
+      ? row.risk_flags.map((entry) => String(entry))
+      : [],
     createdAt: toIsoTimestamp(row.created_at),
     updatedAt: toIsoTimestamp(row.updated_at),
     timeline,
@@ -227,7 +249,11 @@ export class PostgresRequisitionRepository implements RequisitionRepository {
            clinical_indication, doctor_order_ref, attending_physician,
            requester_name, requester_role_or_relation, contact_phone, contact_email,
            assigned_staff_id, assigned_staff_name, payment_method, payment_status,
-           processing_fee_total, payment_ref, created_by
+           processing_fee_total, payment_ref, created_by,
+           requester_user_id, requester_ip_hash, verification_status,
+           otp_code_hash, otp_expires_at,
+           proof_document_key, proof_document_filename, proof_document_content_type,
+           risk_score, risk_flags
          )
          VALUES (
            $1::uuid, $2, $3, $4, $5, $6,
@@ -236,7 +262,11 @@ export class PostgresRequisitionRepository implements RequisitionRepository {
            $16, $17, $18,
            $19, $20, $21, $22,
            $23::uuid, $24, $25, $26,
-           $27, $28, $29::uuid
+           $27, $28, $29::uuid,
+           $30::uuid, $31, $32,
+           $33, $34::timestamptz,
+           $35, $36, $37,
+           $38, $39::jsonb
          )
          RETURNING *`,
         [
@@ -269,6 +299,16 @@ export class PostgresRequisitionRepository implements RequisitionRepository {
           input.processingFeeTotal,
           input.paymentRef ?? null,
           input.createdByUserId ?? null,
+          input.requesterUserId ?? null,
+          input.requesterIpHash ?? null,
+          input.verificationStatus ?? 'unverified',
+          input.otpCodeHash ?? null,
+          input.otpExpiresAt ?? null,
+          input.proofDocumentKey ?? null,
+          input.proofDocumentFilename ?? null,
+          input.proofDocumentContentType ?? null,
+          input.riskScore ?? 0,
+          JSON.stringify(input.riskFlags ?? []),
         ]
       );
 
@@ -340,6 +380,8 @@ export class PostgresRequisitionRepository implements RequisitionRepository {
     } else if (filter.status) {
       params.push(filter.status);
       where.push(`status = $${params.length}`);
+    } else {
+      where.push(`status <> 'pending_verification'`);
     }
 
     if (filter.urgency) {
@@ -639,5 +681,345 @@ export class PostgresRequisitionRepository implements RequisitionRepository {
     } finally {
       client.release();
     }
+  }
+
+  async findRecentDuplicate(params: {
+    facilityId: string;
+    patientName: string;
+    bloodType: BloodType;
+    component: BloodComponentType;
+    contactPhone: string;
+    windowHours?: number;
+  }): Promise<BloodRequisitionRecord | null> {
+    const pool = getPostgresPool();
+    const hours = params.windowHours ?? 6;
+    const normalizedDigits = params.contactPhone.replace(/[^\d+]/g, '');
+    const res = await pool.query(
+      `SELECT *
+       FROM public.blood_requisitions
+       WHERE facility_id = $1
+         AND LOWER(TRIM(patient_name)) = LOWER(TRIM($2))
+         AND blood_type = $3
+         AND component = $4
+         AND REGEXP_REPLACE(contact_phone, '[^0-9+]', '', 'g') = $5
+         AND status IN ('pending_verification', 'pending_review', 'approved_reserved', 'ready_for_release')
+         AND created_at >= NOW() - ($6::int * INTERVAL '1 hour')
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [
+        params.facilityId,
+        params.patientName,
+        params.bloodType,
+        params.component,
+        normalizedDigits,
+        hours,
+      ]
+    );
+    if (res.rows.length === 0) return null;
+    return mapRequisitionRow(res.rows[0], []);
+  }
+
+  async getAbuseSignals(params: {
+    contactPhone: string;
+    contactEmail?: string;
+    ipHash?: string | null;
+    requesterUserId?: string | null;
+  }): Promise<RequisitionAbuseSignals> {
+    const pool = getPostgresPool();
+    const phoneDigits = params.contactPhone.replace(/[^\d+]/g, '');
+    const emailLower = (params.contactEmail || '').trim().toLowerCase();
+
+    const [contactRes, ipRes, declinedRes, accountRes] = await Promise.all([
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM public.blood_requisitions
+         WHERE created_at >= NOW() - INTERVAL '7 days'
+           AND (
+             ($1 <> '' AND REGEXP_REPLACE(contact_phone, '[^0-9+]', '', 'g') = $1)
+             OR ($2 <> '' AND LOWER(COALESCE(contact_email, '')) = $2)
+           )`,
+        [phoneDigits, emailLower]
+      ),
+      params.ipHash
+        ? pool.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.blood_requisitions
+             WHERE requester_ip_hash = $1
+               AND created_at >= NOW() - INTERVAL '24 hours'`,
+            [params.ipHash]
+          )
+        : Promise.resolve({ rows: [{ cnt: 0 }] }),
+      pool.query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM public.blood_requisitions
+         WHERE status = 'declined'
+           AND created_at >= NOW() - INTERVAL '30 days'
+           AND (
+             ($1 <> '' AND REGEXP_REPLACE(contact_phone, '[^0-9+]', '', 'g') = $1)
+             OR ($2 <> '' AND LOWER(COALESCE(contact_email, '')) = $2)
+           )`,
+        [phoneDigits, emailLower]
+      ),
+      params.requesterUserId
+        ? pool.query(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.blood_requisitions
+             WHERE requester_user_id = $1::uuid
+               AND created_at >= NOW() - INTERVAL '24 hours'`,
+            [params.requesterUserId]
+          )
+        : Promise.resolve({ rows: [{ cnt: 0 }] }),
+    ]);
+
+    return {
+      repeatContactCount7d: Number(contactRes.rows[0]?.cnt ?? 0),
+      repeatIpCount24h: Number(ipRes.rows[0]?.cnt ?? 0),
+      priorDeclinedCount30d: Number(declinedRes.rows[0]?.cnt ?? 0),
+      accountCount24h: Number(accountRes.rows[0]?.cnt ?? 0),
+    };
+  }
+
+  async isBlocked(params: {
+    orgId: string;
+    phone?: string;
+    email?: string;
+    ipHash?: string | null;
+    userId?: string | null;
+  }): Promise<{ blocked: boolean; reason?: string }> {
+    const pool = getPostgresPool();
+    const phoneDigits = (params.phone || '').replace(/[^\d+]/g, '');
+    const emailLower = (params.email || '').trim().toLowerCase();
+    const ipHash = (params.ipHash || '').trim().toLowerCase();
+    const userId = (params.userId || '').trim().toLowerCase();
+
+    const res = await pool.query(
+      `SELECT reason
+       FROM public.requisition_blocklist
+       WHERE org_id = $1::uuid
+         AND (expires_at IS NULL OR expires_at > NOW())
+         AND (
+           ($2 <> '' AND block_type = 'phone' AND REGEXP_REPLACE(block_value, '[^0-9+]', '', 'g') = $2)
+           OR ($3 <> '' AND block_type = 'email' AND LOWER(block_value) = $3)
+           OR ($4 <> '' AND block_type = 'ip_hash' AND LOWER(block_value) = $4)
+           OR ($5 <> '' AND block_type = 'user_id' AND LOWER(block_value) = $5)
+         )
+       LIMIT 1`,
+      [params.orgId, phoneDigits, emailLower, ipHash, userId]
+    );
+
+    if (res.rows.length === 0) return { blocked: false };
+    return { blocked: true, reason: String(res.rows[0].reason || 'Blocked by blood center staff.') };
+  }
+
+  async verifyOtp(params: {
+    referenceCode: string;
+    otpCodeHash: string;
+  }): Promise<
+    | { ok: true; record: BloodRequisitionRecord }
+    | {
+        ok: false;
+        code: 'NOT_FOUND' | 'ALREADY_VERIFIED' | 'OTP_EXPIRED' | 'OTP_LOCKED' | 'INVALID_OTP';
+        message: string;
+      }
+  > {
+    const pool = getPostgresPool();
+    const client = await pool.connect();
+
+    try {
+      await client.query('BEGIN');
+      const foundRes = await client.query(
+        `SELECT * FROM public.blood_requisitions
+         WHERE UPPER(reference_code) = UPPER($1)
+         FOR UPDATE`,
+        [params.referenceCode.trim()]
+      );
+
+      if (foundRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, code: 'NOT_FOUND', message: 'Requisition reference code was not found.' };
+      }
+
+      const row = foundRes.rows[0];
+      if (row.status !== 'pending_verification') {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          code: 'ALREADY_VERIFIED',
+          message: 'This blood request has already been verified.',
+        };
+      }
+
+      const attempts = Number(row.otp_attempts ?? 0);
+      if (attempts >= 5) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          code: 'OTP_LOCKED',
+          message: 'Too many invalid attempts. Please request a new verification code.',
+        };
+      }
+
+      const expiresAt = row.otp_expires_at ? new Date(String(row.otp_expires_at)).getTime() : 0;
+      if (!expiresAt || Date.now() > expiresAt) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          code: 'OTP_EXPIRED',
+          message: 'Your verification code has expired. Please request a new code.',
+        };
+      }
+
+      if (String(row.otp_code_hash ?? '') !== params.otpCodeHash) {
+        await client.query(
+          `UPDATE public.blood_requisitions
+           SET otp_attempts = otp_attempts + 1
+           WHERE id = $1::uuid`,
+          [row.id]
+        );
+        await client.query('COMMIT');
+        return {
+          ok: false,
+          code: 'INVALID_OTP',
+          message: 'Incorrect verification code. Please check your email and try again.',
+        };
+      }
+
+      const updatedRes = await client.query(
+        `UPDATE public.blood_requisitions
+         SET status = 'pending_review',
+             verification_status = 'verified_otp',
+             otp_code_hash = NULL,
+             otp_expires_at = NULL,
+             otp_attempts = 0
+         WHERE id = $1::uuid
+         RETURNING *`,
+        [row.id]
+      );
+
+      await client.query(
+        `INSERT INTO public.blood_requisition_timeline (
+           requisition_id, status, label, actor, note
+         )
+         VALUES ($1::uuid, 'pending_review', 'Contact Verified & Queued for Review', 'Requester (OTP)', $2)`,
+        [row.id, 'Email OTP verified. Request is now visible in the blood center review queue.']
+      );
+
+      const tlRes = await client.query(
+        `SELECT * FROM public.blood_requisition_timeline
+         WHERE requisition_id = $1::uuid
+         ORDER BY created_at ASC`,
+        [row.id]
+      );
+
+      await client.query('COMMIT');
+      return {
+        ok: true,
+        record: mapRequisitionRow(updatedRes.rows[0], tlRes.rows.map(mapTimelineRow)),
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateOtp(params: {
+    referenceCode: string;
+    otpCodeHash: string;
+    otpExpiresAt: string;
+  }): Promise<BloodRequisitionRecord | null> {
+    const pool = getPostgresPool();
+    const res = await pool.query(
+      `UPDATE public.blood_requisitions
+       SET otp_code_hash = $2,
+           otp_expires_at = $3::timestamptz,
+           otp_attempts = 0
+       WHERE UPPER(reference_code) = UPPER($1)
+         AND status = 'pending_verification'
+       RETURNING *`,
+      [params.referenceCode.trim(), params.otpCodeHash, params.otpExpiresAt]
+    );
+    if (res.rows.length === 0) return null;
+    return mapRequisitionRow(res.rows[0], []);
+  }
+
+  async listBlocklist(orgId: string): Promise<RequisitionBlocklistEntry[]> {
+    const pool = getPostgresPool();
+    const res = await pool.query(
+      `SELECT *
+       FROM public.requisition_blocklist
+       WHERE org_id = $1::uuid
+       ORDER BY created_at DESC
+       LIMIT 200`,
+      [orgId]
+    );
+    return res.rows.map((row) => ({
+      id: String(row.id),
+      orgId: String(row.org_id),
+      blockType: String(row.block_type) as RequisitionBlockType,
+      blockValue: String(row.block_value),
+      reason: String(row.reason),
+      createdBy: row.created_by ? String(row.created_by) : null,
+      expiresAt: row.expires_at ? toIsoTimestamp(row.expires_at) : null,
+      createdAt: toIsoTimestamp(row.created_at),
+    }));
+  }
+
+  async addBlocklistEntry(params: {
+    orgId: string;
+    blockType: RequisitionBlockType;
+    blockValue: string;
+    reason: string;
+    createdBy?: string;
+    expiresAt?: string | null;
+  }): Promise<RequisitionBlocklistEntry> {
+    const pool = getPostgresPool();
+    const normalizedValue =
+      params.blockType === 'phone'
+        ? params.blockValue.replace(/[^\d+]/g, '')
+        : params.blockValue.trim().toLowerCase();
+
+    const res = await pool.query(
+      `INSERT INTO public.requisition_blocklist (
+         org_id, block_type, block_value, reason, created_by, expires_at
+       )
+       VALUES ($1::uuid, $2, $3, $4, $5::uuid, $6::timestamptz)
+       ON CONFLICT (org_id, block_type, LOWER(block_value))
+       DO UPDATE SET
+         reason = EXCLUDED.reason,
+         expires_at = EXCLUDED.expires_at,
+         created_by = EXCLUDED.created_by
+       RETURNING *`,
+      [
+        params.orgId,
+        params.blockType,
+        normalizedValue,
+        params.reason.trim(),
+        params.createdBy ?? null,
+        params.expiresAt ?? null,
+      ]
+    );
+    const row = res.rows[0];
+    return {
+      id: String(row.id),
+      orgId: String(row.org_id),
+      blockType: String(row.block_type) as RequisitionBlockType,
+      blockValue: String(row.block_value),
+      reason: String(row.reason),
+      createdBy: row.created_by ? String(row.created_by) : null,
+      expiresAt: row.expires_at ? toIsoTimestamp(row.expires_at) : null,
+      createdAt: toIsoTimestamp(row.created_at),
+    };
+  }
+
+  async deleteBlocklistEntry(orgId: string, id: string): Promise<boolean> {
+    const pool = getPostgresPool();
+    const res = await pool.query(
+      `DELETE FROM public.requisition_blocklist
+       WHERE id = $1::uuid AND org_id = $2::uuid`,
+      [id, orgId]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 }
