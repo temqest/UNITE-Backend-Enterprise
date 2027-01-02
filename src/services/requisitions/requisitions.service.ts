@@ -1,19 +1,46 @@
 import crypto from 'crypto';
 import type {
+  CreateBlocklistEntryInput,
   CreatePublicRequisitionInput,
   CreateStaffRequisitionInput,
   ListRequisitionsQuery,
+  RequestProofUploadUrlInput,
   TransitionRequisitionInput,
 } from '../../api/v1/validators/requisitions/requisitions.validator';
+import {
+  computeRequisitionRiskScore,
+  generateOtpCode,
+  hashOtpCode,
+  hashRequesterIp,
+  isRequisitionOtpRequired,
+} from '../../lib/security/requisition-risk';
+import {
+  getPresignedDownloadUrl,
+  getPresignedUploadUrl,
+  isS3Configured,
+} from '../../lib/storage/s3.client';
 import {
   PROCESSING_FEE_PER_UNIT_PHP,
   type BloodRequisitionRecord,
   type ParticipatingFacility,
   type PublicBloodRequisitionView,
+  type RequisitionBlocklistEntry,
   type RequisitionRepository,
   type RequisitionStatus,
+  type VerificationStatus,
 } from '../../models/requisitions/types';
 import { createRequisitionRepository } from '../../repositories/factory';
+import { sendEmail } from '../email/brevo.service';
+
+const ALLOWED_PROOF_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
+
+const MAX_AUTHENTICATED_REQUESTS_24H = 5;
+const OTP_TTL_MINUTES = 30;
 
 function generateReferenceCode(): string {
   const year = new Date().getFullYear();
@@ -27,8 +54,45 @@ function generatePaymentRef(): string {
   return `PAY-${year}-${num}`;
 }
 
+async function sendRequisitionOtpEmail(params: {
+  email: string;
+  referenceCode: string;
+  otpCode: string;
+  facilityName: string;
+}): Promise<boolean> {
+  try {
+    await sendEmail({
+      to: params.email,
+      subject: `UNITE Verification Code for Blood Request ${params.referenceCode}`,
+      text: `Your verification code for blood request ${params.referenceCode} (${params.facilityName}) is ${params.otpCode}. It expires in ${OTP_TTL_MINUTES} minutes.`,
+      html: `
+        <div style="font-family: Arial, sans-serif; color: #0f172a; line-height: 1.5;">
+          <h2 style="margin-bottom: 8px;">Verify Your Blood Request</h2>
+          <p>Use this 6-digit verification code to confirm request <strong>${params.referenceCode}</strong> for <strong>${params.facilityName}</strong>:</p>
+          <p style="font-size: 28px; font-weight: 800; letter-spacing: 6px; margin: 20px 0; color: #ed1010;">${params.otpCode}</p>
+          <p style="font-size: 13px; color: #475569;">This code expires in ${OTP_TTL_MINUTES} minutes. Once verified, your request enters the live blood center review queue.</p>
+        </div>
+      `,
+    });
+    return true;
+  } catch (err) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.info(
+        `[requisitions:otp:dev] Email unavailable; dev OTP for ${params.referenceCode} (${params.email}) = ${params.otpCode}`
+      );
+      return false;
+    }
+    console.error(
+      '[requisitions:otp] Failed to send OTP email:',
+      err instanceof Error ? err.message : 'unknown'
+    );
+    return false;
+  }
+}
+
 export function toPublicRequisitionView(
-  record: BloodRequisitionRecord
+  record: BloodRequisitionRecord,
+  options?: { otpRequired?: boolean }
 ): PublicBloodRequisitionView {
   return {
     id: record.id,
@@ -54,10 +118,28 @@ export function toPublicRequisitionView(
     paymentStatus: record.paymentStatus,
     processingFeeTotal: record.processingFeeTotal,
     paymentRef: record.paymentRef,
+    verificationStatus: record.verificationStatus ?? 'unverified',
+    otpRequired: options?.otpRequired ?? record.status === 'pending_verification',
+    hasProofDocument: Boolean(record.proofDocumentKey),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     timeline: record.timeline,
   };
+}
+
+async function attachProofDownloadUrls(records: BloodRequisitionRecord[]): Promise<BloodRequisitionRecord[]> {
+  if (!isS3Configured()) return records;
+  return Promise.all(
+    records.map(async (record) => {
+      if (!record.proofDocumentKey) return record;
+      try {
+        const signed = await getPresignedDownloadUrl(record.proofDocumentKey, 1800);
+        return { ...record, proofDocumentUrl: signed };
+      } catch {
+        return record;
+      }
+    })
+  );
 }
 
 export class RequisitionsService {
@@ -67,11 +149,46 @@ export class RequisitionsService {
     return this.repository.listPublicFacilities();
   }
 
+  async createProofUploadUrl(input: RequestProofUploadUrlInput): Promise<{
+    configured: boolean;
+    uploadUrl: string | null;
+    objectKey: string | null;
+  }> {
+    if (!isS3Configured()) {
+      return { configured: false, uploadUrl: null, objectKey: null };
+    }
+
+    const ext = ALLOWED_PROOF_EXTENSIONS[input.contentType] ?? 'bin';
+    const objectKey = `requisitions/proofs/${crypto.randomUUID()}.${ext}`;
+    const uploadUrl = await getPresignedUploadUrl({
+      key: objectKey,
+      contentType: input.contentType,
+      expiresInSeconds: 600,
+    });
+
+    return {
+      configured: true,
+      uploadUrl,
+      objectKey,
+    };
+  }
+
   async createPublicRequisition(
-    input: CreatePublicRequisitionInput
+    input: CreatePublicRequisitionInput,
+    meta?: {
+      clientIp?: string;
+      authenticatedUserId?: string;
+      authenticatedUserEmail?: string;
+    }
   ): Promise<
     | { ok: true; data: PublicBloodRequisitionView }
-    | { ok: false; statusCode: number; code: string; message: string }
+    | {
+        ok: false;
+        statusCode: number;
+        code: string;
+        message: string;
+        existingReferenceCode?: string;
+      }
   > {
     const facility = await this.repository.resolveFacility(input.facilityId);
     if (!facility) {
@@ -82,6 +199,101 @@ export class RequisitionsService {
         message: 'Selected blood center or facility was not found.',
       };
     }
+
+    const ipHash = hashRequesterIp(meta?.clientIp);
+    const effectiveEmail = input.contactEmail?.trim() || meta?.authenticatedUserEmail?.trim() || '';
+
+    // 1. Blocklist check (Tier 3)
+    const blockCheck = await this.repository.isBlocked({
+      orgId: facility.id,
+      phone: input.contactPhone,
+      email: effectiveEmail || undefined,
+      ipHash,
+      userId: meta?.authenticatedUserId ?? null,
+    });
+    if (blockCheck.blocked) {
+      return {
+        ok: false,
+        statusCode: 403,
+        code: 'REQUESTER_BLOCKED',
+        message:
+          'This contact or account is currently restricted from submitting public blood requests. Please contact the blood center directly for emergency verification.',
+      };
+    }
+
+    // 2. Duplicate detection within 6h window (Tier 1)
+    const duplicate = await this.repository.findRecentDuplicate({
+      facilityId: facility.id,
+      patientName: input.patientName,
+      bloodType: input.bloodType,
+      component: input.component,
+      contactPhone: input.contactPhone,
+      windowHours: 6,
+    });
+    if (duplicate) {
+      return {
+        ok: false,
+        statusCode: 409,
+        code: 'DUPLICATE_REQUEST',
+        existingReferenceCode: duplicate.referenceCode,
+        message: `A matching active blood request (${duplicate.referenceCode}) was already submitted within the last 6 hours. Use Track Status to check updates.`,
+      };
+    }
+
+    // 3. Abuse signals & per-account quota (Tier 2 & 3)
+    const signals = await this.repository.getAbuseSignals({
+      contactPhone: input.contactPhone,
+      contactEmail: effectiveEmail || undefined,
+      ipHash,
+      requesterUserId: meta?.authenticatedUserId ?? null,
+    });
+
+    if (meta?.authenticatedUserId && signals.accountCount24h >= MAX_AUTHENTICATED_REQUESTS_24H) {
+      return {
+        ok: false,
+        statusCode: 429,
+        code: 'ACCOUNT_QUOTA_EXCEEDED',
+        message:
+          'You have reached the daily limit for online blood requests. Please contact the blood center hotline for urgent assistance.',
+      };
+    }
+
+    // 4. Determine verification status & OTP gating (Tier 2)
+    const isAuthenticatedRequester = Boolean(meta?.authenticatedUserId);
+    const shouldRequireOtp =
+      !isAuthenticatedRequester &&
+      isRequisitionOtpRequired() &&
+      Boolean(effectiveEmail);
+
+    let initialStatus: 'pending_verification' | 'pending_review' = 'pending_review';
+    let verificationStatus: VerificationStatus = 'unverified';
+    let otpCodeHash: string | undefined;
+    let otpExpiresAt: string | undefined;
+    let otpPlainCode: string | undefined;
+
+    if (isAuthenticatedRequester) {
+      verificationStatus = 'verified_account';
+    } else if (shouldRequireOtp) {
+      initialStatus = 'pending_verification';
+      verificationStatus = 'pending_otp';
+      otpPlainCode = generateOtpCode();
+      otpCodeHash = hashOtpCode(otpPlainCode);
+      otpExpiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000).toISOString();
+    }
+
+    // 5. Risk scoring (Tier 3)
+    const { riskScore, riskFlags } = computeRequisitionRiskScore({
+      urgency: input.urgency,
+      unitsRequested: input.unitsRequested,
+      verificationStatus,
+      hasProofDocument: Boolean(input.proofDocumentKey),
+      hasDoctorOrderOrPhysician: Boolean(
+        input.doctorOrderRef?.trim() || input.attendingPhysician?.trim()
+      ),
+      repeatContactCount7d: signals.repeatContactCount7d,
+      repeatIpCount24h: signals.repeatIpCount24h,
+      priorDeclinedCount30d: signals.priorDeclinedCount30d,
+    });
 
     const paymentMethod = input.paymentMethod ?? 'onsite';
     const paymentStatus = paymentMethod === 'onsite' ? 'pay_onsite' : 'paid_online';
@@ -105,10 +317,11 @@ export class RequisitionsService {
         ? ` Processing fee ₱${processingFeeTotal.toLocaleString()} settled via ${paymentMethod.toUpperCase()} (${paymentRef}).`
         : '';
 
+    const referenceCode = generateReferenceCode();
     const record = await this.repository.createRequisition({
       orgId: facility.id,
-      referenceCode: generateReferenceCode(),
-      status: 'pending_review',
+      referenceCode,
+      status: initialStatus,
       urgency: input.urgency,
       requesterCategory: input.requesterCategory,
       source: 'public_portal',
@@ -127,16 +340,27 @@ export class RequisitionsService {
       requesterName: input.requesterName,
       requesterRoleOrRelation: requesterRole,
       contactPhone: input.contactPhone,
-      contactEmail: input.contactEmail || undefined,
+      contactEmail: effectiveEmail || undefined,
       paymentMethod,
       paymentStatus,
       processingFeeTotal,
       paymentRef,
+      requesterUserId: meta?.authenticatedUserId,
+      requesterIpHash: ipHash ?? undefined,
+      verificationStatus,
+      otpCodeHash,
+      otpExpiresAt,
+      proofDocumentKey: input.proofDocumentKey,
+      proofDocumentFilename: input.proofDocumentFilename,
+      proofDocumentContentType: input.proofDocumentContentType,
+      riskScore,
+      riskFlags,
       initialTimeline: [
         {
-          status: 'pending_review',
-          label:
-            input.urgency === 'stat'
+          status: initialStatus,
+          label: shouldRequireOtp
+            ? 'Verification Code Sent (Awaiting OTP)'
+            : input.urgency === 'stat'
               ? 'STAT Requisition Submitted'
               : 'Public Blood Request Submitted',
           actor: actorLabel,
@@ -145,7 +369,66 @@ export class RequisitionsService {
       ],
     });
 
-    return { ok: true, data: toPublicRequisitionView(record) };
+    if (shouldRequireOtp && otpPlainCode && effectiveEmail) {
+      await sendRequisitionOtpEmail({
+        email: effectiveEmail,
+        referenceCode,
+        otpCode: otpPlainCode,
+        facilityName: facility.name,
+      });
+    }
+
+    return { ok: true, data: toPublicRequisitionView(record, { otpRequired: shouldRequireOtp }) };
+  }
+
+  async verifyPublicOtp(params: { referenceCode: string; code: string }) {
+    const result = await this.repository.verifyOtp({
+      referenceCode: params.referenceCode.toUpperCase(),
+      otpCodeHash: hashOtpCode(params.code),
+    });
+    if (!result.ok) {
+      return result;
+    }
+    return {
+      ok: true as const,
+      data: toPublicRequisitionView(result.record, { otpRequired: false }),
+    };
+  }
+
+  async resendPublicOtp(referenceCode: string): Promise<
+    | { ok: true; message: string }
+    | { ok: false; statusCode: number; code: string; message: string }
+  > {
+    const otpCode = generateOtpCode();
+    const otpExpiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000).toISOString();
+    const updated = await this.repository.updateOtp({
+      referenceCode: referenceCode.toUpperCase(),
+      otpCodeHash: hashOtpCode(otpCode),
+      otpExpiresAt,
+    });
+
+    if (!updated) {
+      return {
+        ok: false,
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'No pending verification request found for this reference code.',
+      };
+    }
+
+    if (updated.contactEmail) {
+      await sendRequisitionOtpEmail({
+        email: updated.contactEmail,
+        referenceCode: updated.referenceCode,
+        otpCode,
+        facilityName: updated.facilityName,
+      });
+    }
+
+    return {
+      ok: true,
+      message: 'A new 6-digit verification code has been sent to your email address.',
+    };
   }
 
   async trackByReferenceCode(referenceCode: string): Promise<PublicBloodRequisitionView | null> {
@@ -167,8 +450,10 @@ export class RequisitionsService {
       offset,
     });
 
+    const itemsWithUrls = await attachProofDownloadUrls(res.items);
+
     return {
-      items: res.items,
+      items: itemsWithUrls,
       total: res.total,
       page: query.page,
       limit: query.limit,
@@ -255,6 +540,9 @@ export class RequisitionsService {
       paymentStatus,
       processingFeeTotal,
       createdByUserId: actorId,
+      verificationStatus: 'staff_verified',
+      riskScore: 0,
+      riskFlags: [],
       initialTimeline,
     });
   }
@@ -267,6 +555,7 @@ export class RequisitionsService {
     input: TransitionRequisitionInput;
   }) {
     const labelByStatus: Record<RequisitionStatus, string> = {
+      pending_verification: 'Awaiting Contact Verification',
       pending_review: 'Returned to Pending Review',
       approved_reserved: 'Approved & Units Reserved',
       ready_for_release: 'Marked Ready for Release',
@@ -276,7 +565,7 @@ export class RequisitionsService {
       declined: 'Requisition Declined',
     };
 
-    return this.repository.transitionStatus({
+    const result = await this.repository.transitionStatus({
       id: params.id,
       orgId: params.orgId,
       nextStatus: params.input.nextStatus,
@@ -291,5 +580,34 @@ export class RequisitionsService {
       deductFromInventory: params.input.deductFromInventory,
       timelineLabel: labelByStatus[params.input.nextStatus],
     });
+
+    if (result.ok) {
+      const [withUrl] = await attachProofDownloadUrls([result.record]);
+      return { ok: true as const, record: withUrl };
+    }
+    return result;
+  }
+
+  async listBlocklist(orgId: string): Promise<RequisitionBlocklistEntry[]> {
+    return this.repository.listBlocklist(orgId);
+  }
+
+  async addBlocklistEntry(params: {
+    orgId: string;
+    actorId: string;
+    input: CreateBlocklistEntryInput;
+  }): Promise<RequisitionBlocklistEntry> {
+    return this.repository.addBlocklistEntry({
+      orgId: params.orgId,
+      blockType: params.input.blockType,
+      blockValue: params.input.blockValue,
+      reason: params.input.reason,
+      createdBy: params.actorId,
+      expiresAt: params.input.expiresAt ?? null,
+    });
+  }
+
+  async deleteBlocklistEntry(orgId: string, id: string): Promise<boolean> {
+    return this.repository.deleteBlocklistEntry(orgId, id);
   }
 }

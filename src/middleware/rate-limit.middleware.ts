@@ -69,6 +69,30 @@ export const publicFormRateLimiter = rateLimit({
   handler: rateLimitErrorHandler,
 });
 
+export const publicRequisitionCreateRateLimiter = rateLimit({
+  windowMs: getEnvInt('PUBLIC_REQ_CREATE_RATE_LIMIT_WINDOW_MS', 60 * 60 * 1000),
+  max: getEnvInt('PUBLIC_REQ_CREATE_RATE_LIMIT_MAX', 5),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitErrorHandler,
+});
+
+export const publicRequisitionOtpRateLimiter = rateLimit({
+  windowMs: getEnvInt('PUBLIC_REQ_OTP_RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000),
+  max: getEnvInt('PUBLIC_REQ_OTP_RATE_LIMIT_MAX', 6),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitErrorHandler,
+});
+
+export const publicRequisitionUploadRateLimiter = rateLimit({
+  windowMs: getEnvInt('PUBLIC_REQ_UPLOAD_RATE_LIMIT_WINDOW_MS', 15 * 60 * 1000),
+  max: getEnvInt('PUBLIC_REQ_UPLOAD_RATE_LIMIT_MAX', 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: rateLimitErrorHandler,
+});
+
 export const publicReadRateLimiter = rateLimit({
   windowMs: getEnvInt('PUBLIC_READ_RATE_LIMIT_WINDOW_MS', 60 * 1000),
   max: getEnvInt('PUBLIC_READ_RATE_LIMIT_MAX', 60),

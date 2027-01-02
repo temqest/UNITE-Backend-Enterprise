@@ -6,7 +6,13 @@ import {
   requireActiveUser,
   requireOrgScope,
 } from '../../../../middelware/authorization.middleware';
-import { publicFormRateLimiter } from '../../../../middelware/rate-limit.middleware';
+import { optionalAuthMiddleware } from '../../../../middleware/optional-auth.middleware';
+import {
+  publicFormRateLimiter,
+  publicRequisitionCreateRateLimiter,
+  publicRequisitionOtpRateLimiter,
+  publicRequisitionUploadRateLimiter,
+} from '../../../../middleware/rate-limit.middleware';
 import { asyncHandler } from '../../../../lib/async-handler';
 
 const requisitionsRouter = Router();
@@ -20,9 +26,28 @@ requisitionsRouter.get(
 );
 
 requisitionsRouter.post(
+  '/public/proof-upload-url',
+  publicRequisitionUploadRateLimiter,
+  asyncHandler(controller.requestProofUploadUrl.bind(controller))
+);
+
+requisitionsRouter.post(
   '/public',
-  publicFormRateLimiter,
+  publicRequisitionCreateRateLimiter,
+  optionalAuthMiddleware,
   asyncHandler(controller.createPublic.bind(controller))
+);
+
+requisitionsRouter.post(
+  '/public/verify-otp',
+  publicRequisitionOtpRateLimiter,
+  asyncHandler(controller.verifyPublicOtp.bind(controller))
+);
+
+requisitionsRouter.post(
+  '/public/resend-otp',
+  publicRequisitionOtpRateLimiter,
+  asyncHandler(controller.resendPublicOtp.bind(controller))
 );
 
 requisitionsRouter.get(
@@ -66,6 +91,34 @@ requisitionsRouter.patch(
   requireOrgScope,
   authorize('inventory.update'),
   asyncHandler(controller.transition.bind(controller))
+);
+
+// Staff Blocklist Management Endpoints
+requisitionsRouter.get(
+  '/blocklist',
+  authMiddleware,
+  requireActiveUser,
+  requireOrgScope,
+  authorize('inventory.update'),
+  asyncHandler(controller.listBlocklist.bind(controller))
+);
+
+requisitionsRouter.post(
+  '/blocklist',
+  authMiddleware,
+  requireActiveUser,
+  requireOrgScope,
+  authorize('inventory.update'),
+  asyncHandler(controller.addBlocklistEntry.bind(controller))
+);
+
+requisitionsRouter.delete(
+  '/blocklist/:id',
+  authMiddleware,
+  requireActiveUser,
+  requireOrgScope,
+  authorize('inventory.update'),
+  asyncHandler(controller.deleteBlocklistEntry.bind(controller))
 );
 
 export { requisitionsRouter };

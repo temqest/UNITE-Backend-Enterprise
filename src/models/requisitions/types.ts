@@ -1,6 +1,7 @@
 import type { BloodType } from '../inventory/types';
 
 export const REQUISITION_STATUSES = [
+  'pending_verification',
   'pending_review',
   'approved_reserved',
   'ready_for_release',
@@ -8,6 +9,36 @@ export const REQUISITION_STATUSES = [
   'declined',
 ] as const;
 export type RequisitionStatus = (typeof REQUISITION_STATUSES)[number];
+
+export const VERIFICATION_STATUSES = [
+  'unverified',
+  'pending_otp',
+  'verified_otp',
+  'verified_account',
+  'staff_verified',
+] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export const BLOCK_TYPES = ['phone', 'email', 'ip_hash', 'user_id'] as const;
+export type RequisitionBlockType = (typeof BLOCK_TYPES)[number];
+
+export interface RequisitionBlocklistEntry {
+  id: string;
+  orgId: string;
+  blockType: RequisitionBlockType;
+  blockValue: string;
+  reason: string;
+  createdBy?: string | null;
+  expiresAt?: string | null;
+  createdAt: string;
+}
+
+export interface RequisitionAbuseSignals {
+  repeatContactCount7d: number;
+  repeatIpCount24h: number;
+  priorDeclinedCount30d: number;
+  accountCount24h: number;
+}
 
 export const REQUISITION_URGENCIES = ['stat', 'urgent', 'routine'] as const;
 export type RequisitionUrgency = (typeof REQUISITION_URGENCIES)[number];
@@ -105,6 +136,15 @@ export interface BloodRequisitionRecord {
   paymentStatus?: RequisitionPaymentStatus;
   processingFeeTotal?: number;
   paymentRef?: string;
+  requesterUserId?: string | null;
+  requesterIpHash?: string | null;
+  verificationStatus?: VerificationStatus;
+  proofDocumentKey?: string | null;
+  proofDocumentFilename?: string | null;
+  proofDocumentContentType?: string | null;
+  proofDocumentUrl?: string | null;
+  riskScore?: number;
+  riskFlags?: string[];
   createdAt: string;
   updatedAt: string;
   timeline: RequisitionTimelineEvent[];
@@ -134,6 +174,9 @@ export interface PublicBloodRequisitionView {
   paymentStatus?: RequisitionPaymentStatus;
   processingFeeTotal?: number;
   paymentRef?: string;
+  verificationStatus?: VerificationStatus;
+  otpRequired?: boolean;
+  hasProofDocument?: boolean;
   createdAt: string;
   updatedAt: string;
   timeline: RequisitionTimelineEvent[];
@@ -142,7 +185,7 @@ export interface PublicBloodRequisitionView {
 export interface CreateRequisitionDbInput {
   orgId: string;
   referenceCode: string;
-  status: 'pending_review' | 'approved_reserved';
+  status: 'pending_verification' | 'pending_review' | 'approved_reserved';
   urgency: RequisitionUrgency;
   requesterCategory: RequesterCategory;
   source: RequisitionSource;
@@ -169,6 +212,16 @@ export interface CreateRequisitionDbInput {
   processingFeeTotal: number;
   paymentRef?: string;
   createdByUserId?: string;
+  requesterUserId?: string;
+  requesterIpHash?: string;
+  verificationStatus?: VerificationStatus;
+  otpCodeHash?: string;
+  otpExpiresAt?: string;
+  proofDocumentKey?: string;
+  proofDocumentFilename?: string;
+  proofDocumentContentType?: string;
+  riskScore?: number;
+  riskFlags?: string[];
   initialTimeline: Array<{
     status: RequisitionStatus;
     label: string;
@@ -217,6 +270,53 @@ export interface RequisitionRepository {
     activeStatCount: number;
   }>;
   getSummaryCounts(orgId: string): Promise<{ pendingCount: number; activeStatCount: number }>;
+  findRecentDuplicate(params: {
+    facilityId: string;
+    patientName: string;
+    bloodType: BloodType;
+    component: BloodComponentType;
+    contactPhone: string;
+    windowHours?: number;
+  }): Promise<BloodRequisitionRecord | null>;
+  getAbuseSignals(params: {
+    contactPhone: string;
+    contactEmail?: string;
+    ipHash?: string | null;
+    requesterUserId?: string | null;
+  }): Promise<RequisitionAbuseSignals>;
+  isBlocked(params: {
+    orgId: string;
+    phone?: string;
+    email?: string;
+    ipHash?: string | null;
+    userId?: string | null;
+  }): Promise<{ blocked: boolean; reason?: string }>;
+  verifyOtp(params: {
+    referenceCode: string;
+    otpCodeHash: string;
+  }): Promise<
+    | { ok: true; record: BloodRequisitionRecord }
+    | {
+        ok: false;
+        code: 'NOT_FOUND' | 'ALREADY_VERIFIED' | 'OTP_EXPIRED' | 'OTP_LOCKED' | 'INVALID_OTP';
+        message: string;
+      }
+  >;
+  updateOtp(params: {
+    referenceCode: string;
+    otpCodeHash: string;
+    otpExpiresAt: string;
+  }): Promise<BloodRequisitionRecord | null>;
+  listBlocklist(orgId: string): Promise<RequisitionBlocklistEntry[]>;
+  addBlocklistEntry(params: {
+    orgId: string;
+    blockType: RequisitionBlockType;
+    blockValue: string;
+    reason: string;
+    createdBy?: string;
+    expiresAt?: string | null;
+  }): Promise<RequisitionBlocklistEntry>;
+  deleteBlocklistEntry(orgId: string, id: string): Promise<boolean>;
   transitionStatus(
     input: TransitionRequisitionDbInput
   ): Promise<
