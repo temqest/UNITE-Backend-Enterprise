@@ -52,6 +52,7 @@ export function buildCognitoGoogleAuthorizeUrl(state?: string): {
     scope: 'openid email profile',
     redirect_uri: cfg.redirectUri,
     identity_provider: 'Google',
+    prompt: 'select_account',
     state: finalState,
   });
 
